@@ -6,11 +6,11 @@ Copyright (c) 2013 A. Frederick Dudley. All rights reserved.
 """
 import random
 from datetime import datetime
-from stone import Stone, Composition, rand_comp
-from const import ELEMENTS, E, F, I, W, ORTH, OPP, UNIT_KINDS
-from grid import Hex
+from .stone import Stone, Composition, rand_comp
+from .const import ELEMENTS, E, F, I, W, ORTH, OPP, UNIT_KINDS
+from .grid import Hex
 from server import db
-from helpers import validate_length, rand_string, rand_element
+from .helpers import validate_length, rand_string, rand_element
 
 
 UNIT_NAME_LEN = dict(max=64, min=1)
@@ -103,7 +103,7 @@ class Unit(Stone):
         self.hp = 4 * ((self.pdef + self.mdef) + self.value)
 
     def stats(self):
-        return dict(zip(self.attrs, [getattr(self, s) for s in self.attrs]))
+        return dict(list(zip(self.attrs, [getattr(self, s) for s in self.attrs])))
 
     def add_to_container(self, container, pos):
         self.container = container
@@ -372,12 +372,12 @@ def rand_unit(element=None, kind=None, max_value=255):
 
 
 def stats(unit):
-    print unit.name + ": " + str(unit.comp)
-    print "Physical: " + str(unit.p)
-    print "Magical: " + str(unit.m)
-    print "Attack: " + str(unit.atk)
-    print "Defense: " + str(unit.defe)
-    print "P ATK: " + str(unit.patk)
-    print "P DEF: " + str(unit.pdef)
-    print "M ATK: " + str(unit.matk)
-    print "M DEF: " + str(unit.mdef)
+    print(unit.name + ": " + str(unit.comp))
+    print("Physical: " + str(unit.p))
+    print("Magical: " + str(unit.m))
+    print("Attack: " + str(unit.atk))
+    print("Defense: " + str(unit.defe))
+    print("P ATK: " + str(unit.patk))
+    print("P DEF: " + str(unit.pdef))
+    print("M ATK: " + str(unit.matk))
+    print("M DEF: " + str(unit.mdef))

@@ -43,7 +43,7 @@ class Transmuter(object):
         return Stone(self.solution)
 
     def _filter_zeroes(self, comp):
-        return {k: v for k, v in comp.iteritems() if v}
+        return {k: v for k, v in comp.items() if v}
 
     def _prepare_comps(self, _silo, _need):
         """Does simple subtraction and removes zeroed keys to make"""
@@ -135,7 +135,7 @@ class Transmuter(object):
                     m = silo[LETTERS[v[-1]]] + 1
                 else:
                     m = silo[LETTERS[v[-2]]] + 1
-                domains[v] = lc.fd.FiniteDomain(range(0, m))
+                domains[v] = lc.fd.FiniteDomain(list(range(0, m)))
             else:
                 d = set([need[LETTERS[v[-1]]]])
                 domains[v] = lc.fd.FiniteDomain(d)
@@ -153,7 +153,7 @@ class Transmuter(object):
         if solution is None:
             return self._fail()
         comp = Composition(0)
-        for k, v in solution.iteritems():
+        for k, v in solution.items():
             if len(k) == 6:
                 comp[LETTERS[k[-2]]] += v
         for e in ELEMENTS:

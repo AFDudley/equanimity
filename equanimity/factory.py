@@ -5,10 +5,10 @@ Created by AFD on 2013-08-05.
 Copyright (c) 2013 A. Frederick Dudley. All rights reserved.
 """
 from persistent.mapping import PersistentMapping
-from const import OPPSEX
-from units import Scient, Nescient
-from unit_container import Container
-from weapons import Sword, Bow, Wand, Glove
+from .const import OPPSEX
+from .units import Scient, Nescient
+from .unit_container import Container
+from .weapons import Sword, Bow, Wand, Glove
 
 
 class Factory(Container):
@@ -61,7 +61,7 @@ class Stable(Factory):
                 if unit.element == season:
                     if OPPSEX[unit.sex] in sexes:
                         if not self.produced[unit.id]:
-                            c = {k: v / 8 for k, v in unit.comp.iteritems()}
+                            c = {k: v / 8 for k, v in unit.comp.items()}
                             stone = silo.get(c)
                             nescient = Nescient(unit.element, stone)
                             nescient_list.append(nescient)
@@ -123,7 +123,7 @@ class Home(Factory):
             for unit in self.data:
                 if OPPSEX[unit.sex] in sexes:
                     if not self.produced[unit.id]:
-                        c = {k: v / 8 for k, v in unit.comp.iteritems()}
+                        c = {k: v / 8 for k, v in unit.comp.items()}
                         stone = silo.get(c)
                         scient = Scient(unit.element, stone)
                         scient_list.append(scient)
@@ -160,14 +160,14 @@ class Farm(Factory):
                 raise Exception("Tried planting too many stones.")
             else:
                 # sort workers highest to lowest value.
-                iv = [(k, v[1]) for k, v in workers.iteritems()]
+                iv = [(k, v[1]) for k, v in workers.items()]
                 sorted_workers = sorted(iv, key=lambda tup: tup[1],
                                         reverse=True)
 
                 # sort tiles_comps highest to lowest comp.
-                sorted_tiles = sorted(tiles_comps.iteritems(),
+                sorted_tiles = sorted(iter(tiles_comps.items()),
                                       key=lambda tup: tup[1][1], reverse=True)
-                for n in xrange(len(sorted_workers)):
+                for n in range(len(sorted_workers)):
                     # can the unit lift the stone?
                     if sorted_workers[n][1] < sorted_tiles[1][1]:
                         msg = "comp: {0} could not be planted."

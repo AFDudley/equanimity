@@ -5,8 +5,8 @@ Created by AFD on 2013-08-05.
 Copyright (c) 2013 A. Frederick Dudley. All rights reserved.
 """
 from persistent import Persistent
-from helpers import now, timestamp
-from const import CLOCK, ELEMENTS, E, FIELD_PRODUCE, FIELD_YIELD
+from .helpers import now, timestamp
+from .const import CLOCK, ELEMENTS, E, FIELD_PRODUCE, FIELD_YIELD
 
 
 """
@@ -73,11 +73,11 @@ class WorldClock(Persistent):
         self._current = next
 
     def change_day(self, fields):
-        for field in fields.values():
+        for field in list(fields.values()):
             field.clock.change_day(field)
 
     def change_season(self, fields):
-        for field in fields.values():
+        for field in list(fields.values()):
             field.clock.change_season()
 
     def _get_interval_value(self, interval):

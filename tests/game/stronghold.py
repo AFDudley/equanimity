@@ -172,7 +172,7 @@ class StrongholdTest(FlaskTestDBWorld):
 
     def test_units(self):
         scients = []
-        for i in xrange(6):
+        for i in range(6):
             scients.append(self.s.form_scient(E, create_comp(earth=i + 1)))
         self.s.form_squad(unit_ids=[u.uid for u in scients[2:4]])
         self.s.form_squad(unit_ids=[u.uid for u in scients[4:]])
@@ -204,7 +204,7 @@ class StrongholdTest(FlaskTestDBWorld):
 
     def test_occupancy(self):
         scients = []
-        for i in xrange(6):
+        for i in range(6):
             scients.append(self.s.form_scient(E, create_comp(earth=i + 1)))
         self.s.form_squad(unit_ids=[u.uid for u in scients[2:4]])
         self.s.form_squad(unit_ids=[u.uid for u in scients[4:]])
@@ -229,7 +229,7 @@ class StrongholdTest(FlaskTestDBWorld):
             self.assertTrue(hasattr(self.s, key))
             setattr(self.s, key, None)
 
-        for key, kinds in c.iteritems():
+        for key, kinds in c.items():
             for kind in kinds:
                 # Setting once should be correct
                 self.assertIs(getattr(self.s, key), None)

@@ -1,7 +1,7 @@
 import time
 import transaction
 from threading import Lock
-from urlparse import urlparse, urlunparse
+from urllib.parse import urlparse, urlunparse
 from collections import Mapping
 from server import db
 
@@ -28,7 +28,7 @@ def api_error(err):
     """ Converts a error dict returned from a failed formencode Schema
     to something easier to work with """
     out = dict(main=[], fields={})
-    if isinstance(err, basestring):
+    if isinstance(err, str):
         out['main'].append(err)
     elif isinstance(err, Mapping):
         out['fields'].update(err)

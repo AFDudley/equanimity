@@ -8,8 +8,8 @@ import random
 from collections import Mapping
 from persistent.mapping import PersistentMapping
 from operator import itemgetter
-from helpers import rand_element
-from const import ELEMENTS, ORTH, OPP, KINDS
+from .helpers import rand_element
+from .const import ELEMENTS, ORTH, OPP, KINDS
 
 
 class Composition(dict):
@@ -165,7 +165,7 @@ class Stone(PersistentMapping):
 
     def extract_award(self):
         s = self.copy()
-        for e in self.comp.iterkeys():
+        for e in self.comp.keys():
             s[e] = self[e] // 2
             self[e] -= s[e]
         return s
@@ -250,7 +250,7 @@ def t2c(tup):
 def get_element(comp):
     """Gets the primary element from a comp, or choses at random from equals.
     """
-    sort = sorted(comp.iteritems(), key=itemgetter(1), reverse=True)
+    sort = sorted(iter(comp.items()), key=itemgetter(1), reverse=True)
     if sort[0][1] == sort[3][1]:  # they are all equal
         return random.choice(sort)[0]
     elif sort[0][1] == sort[2][1]:

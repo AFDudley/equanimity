@@ -79,7 +79,7 @@ class TransmuterTest(TestCase):
         expect_d = dict(siloF=[0, 1], siloI=[0, 1, 2], siloW=[0, 1, 2],
                         siloFE=[0, 1], siloIE=[0, 1, 2], siloWE=[0, 1, 2],
                         needE=[1])
-        d = {k: v.getValues() for k, v in d.iteritems()}
+        d = {k: v.getValues() for k, v in d.items()}
         self.assertEqual(d, expect_d)
 
     def test_fail(self):

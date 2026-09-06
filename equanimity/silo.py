@@ -5,8 +5,8 @@ Created by AFD on 2013-03-06.
 Copyright (c) 2013 A. Frederick Dudley. All rights reserved.
 """
 
-from stone import Stone
-from transmuter import Transmuter
+from .stone import Stone
+from .transmuter import Transmuter
 
 
 class Silo(Stone):

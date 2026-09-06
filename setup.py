@@ -1,6 +1,6 @@
 #!/usr/bin/env python
 
-from __future__ import print_function
+
 import subprocess
 import shlex
 import os
@@ -55,7 +55,7 @@ class Test(Command):
         path = os.path.join(basepath, subpath)
         for f in os.listdir(path):
             if (not f.endswith('.py') or
-                    any(map(lambda c: f.startswith(c), badchars))):
+                    any([f.startswith(c) for c in badchars])):
                 continue
             files.append(os.path.join(subpath, f))
         return files
@@ -82,12 +82,12 @@ class Test(Command):
             #self._no_print_statements()
             self._remove_coverage()
             cmds = [self.flake8] + cmds
-        cmds = filter(bool, cmds)
+        cmds = list(filter(bool, cmds))
         if not cmds:
             print('No action taken.')
             SystemExit(-2)
         try:
-            list(map(subprocess.check_call, map(shlex.split, cmds)))
+            list(map(subprocess.check_call, list(map(shlex.split, cmds))))
         except subprocess.CalledProcessError:
             raise SystemExit(-1)
         raise SystemExit(0)

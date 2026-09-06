@@ -5,6 +5,7 @@ from equanimity.const import E
 from equanimity.stone import Stone
 from equanimity.units import Scient
 from ..base import create_comp, FlaskTestDB
+from functools import reduce
 
 
 class TileTest(FlaskTestDB):
@@ -134,9 +135,9 @@ class HexCubeTest(TestCase):
         self.assertEqual(h, (1, -1, 2))
         self.assertEqual(len(h.primaries), 6)
         self.assertEqual(len(h.nonprimaries), 6)
-        for x in h.nonprimaries.itervalues():
+        for x in h.nonprimaries.values():
             self.assertEqual(len(set(x)), 2)
-        for d, x in h.primaries.iteritems():
+        for d, x in h.primaries.items():
             self.assertNotIn(x, h.nonprimaries[d])
 
     def test_from_hex(self):

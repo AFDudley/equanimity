@@ -7,15 +7,15 @@ Copyright (c) 2013 A. Frederick Dudley. All rights reserved.
 from collections import OrderedDict
 from persistent import Persistent
 
-from worldtools import get_world
-from stone import Stone
-from units import Scient
-from unit_container import Squad, rand_squad, MappedContainer
-from weapons import weapons
-from const import ORTH, OPP, WEP_LIST, ELEMENTS
-from factory import Stable, Armory, Home, Farm
-from silo import Silo
-from clock import now
+from .worldtools import get_world
+from .stone import Stone
+from .units import Scient
+from .unit_container import Squad, rand_squad, MappedContainer
+from .weapons import weapons
+from .const import ORTH, OPP, WEP_LIST, ELEMENTS
+from .factory import Stable, Armory, Home, Farm
+from .silo import Silo
+from .clock import now
 
 
 class Stronghold(Persistent):
@@ -251,7 +251,7 @@ class Stronghold(Persistent):
         unit = self.units[unit_id]
         self.unequip_scient(unit)
         self._remove_unit_from(unit.container, unit.uid)
-        remains = Stone({k: v / 2 for k, v in unit.iteritems()})
+        remains = Stone({k: v / 2 for k, v in unit.items()})
         self.silo.imbue(remains)
         self._remove_unit_from(unit.container, unit.uid)
 
@@ -460,7 +460,7 @@ class Stronghold(Persistent):
         s[OPP[element]] = 0
         for o in ORTH[element]:
             s[o] = 2
-        for n in xrange(8):
+        for n in range(8):
             self.silo.imbue(s.copy())
         wcomp = Stone().comp
         units = []
@@ -506,7 +506,7 @@ class SparseList(Persistent):
         self._p_changed = 1
 
     def __iter__(self):
-        return self.items.itervalues()
+        return iter(self.items.values())
 
     def __repr__(self):
         return repr(list(self))

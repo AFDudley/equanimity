@@ -1,13 +1,13 @@
 #!/usr/bin/env python
 
-from common import hack_syspath
+from .common import hack_syspath
 hack_syspath(__file__)
 import requests
 from uuid import uuid1
 from argparse import ArgumentParser
 from flask import json
 from flask.ext.jsonrpc.proxy import ServiceProxy
-from urlparse import urljoin
+from urllib.parse import urljoin
 
 
 """ Example CLI Usage:
@@ -121,9 +121,9 @@ class EquanimityClient(object):
 
 def print_result(r):
     if r.get('error'):
-        print r['error']['message']
+        print(r['error']['message'])
     else:
-        print r['result']
+        print(r['result'])
 
 
 def get_args():
@@ -141,13 +141,13 @@ def get_args():
 
 def process_args(args):
     # We need to convert the argument strings to native data types
-    args.params = map(eval, args.params)
+    args.params = list(map(eval, args.params))
     c = EquanimityClient(args.url)
     if args.method == 'signup':
         if not args.params:
-            print 'Must provide email for signup'
+            print('Must provide email for signup')
         else:
-            print c.signup(args.username, args.password, args.params[0]).json()
+            print(c.signup(args.username, args.password, args.params[0]).json())
     else:
         c.login(args.username, args.password)
         print_result(c.rpc(args.method, *args.params))

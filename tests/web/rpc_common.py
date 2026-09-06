@@ -1,5 +1,5 @@
 from server.rpc.common import get_battle
-from battle import BattleTestBase
+from .battle import BattleTestBase
 
 
 class TestGetBattle(BattleTestBase):

@@ -5,10 +5,10 @@ Created by AFD on 2013-08-05.
 Copyright (c) 2013 A. Frederick Dudley. All rights reserved.
 """
 from random import choice
-from stone import Stone
-from helpers import rand_element
-from const import ELEMENTS
-from stone import rand_comp
+from .stone import Stone
+from .helpers import rand_element
+from .const import ELEMENTS
+from .stone import rand_comp
 
 
 class Weapon(Stone):
@@ -64,13 +64,13 @@ class Weapon(Stone):
         sid = 2 * distance
         pattern = []
         #tiles = []
-        for i in xrange(sid):  # generate pattern based on distance from origin
+        for i in range(sid):  # generate pattern based on distance from origin
             if not (i % 2):
                 continue
             half = i / 2
-            in_range = xrange(-half, half + 1)
+            in_range = range(-half, half + 1)
             # rotate pattern based on direction
-            for j in xrange(len(in_range)):
+            for j in range(len(in_range)):
                 if pointing == 'North':
                     pattern.append((src[0] + in_range[j],
                                    (src[1] - (1 + half))))
@@ -107,7 +107,7 @@ class Bow(Weapon):
         no_hit = 4  # the scient move value
         mini = -(2 * no_hit)
         maxi = -mini + 1
-        dist = range(mini, maxi)
+        dist = list(range(mini, maxi))
         attack_pattern = []
         [[attack_pattern.append((x, y)) for y in dist
           if (no_hit < (abs(x) + abs(y)) < maxi)] for x in dist]
@@ -134,13 +134,13 @@ class Wand(Weapon):
         sid = 2 * distance
         pattern = []
         #tiles = []
-        for i in xrange(sid):  # generate pattern based on distance from origin
+        for i in range(sid):  # generate pattern based on distance from origin
             if not (i % 2):
                 continue
             half = i / 2
-            in_range = xrange(-half, half + 1)
+            in_range = range(-half, half + 1)
             # rotate pattern based on direction
-            for j in xrange(len(in_range)):
+            for j in range(len(in_range)):
                 if pointing == 'North':
                     pattern.append((src[0] + in_range[j],
                                    (src[1] - (1 + half))))
@@ -187,7 +187,7 @@ def rand_weapon(element=None, weapon=None, max_value=255):
     if element not in ELEMENTS:
         raise ValueError('Unknown element {0}'.format(element))
     if weapon is None:
-        weapon = choice(weapons.keys())
+        weapon = choice(list(weapons.keys()))
     if weapon not in weapons:
         raise ValueError('Invalid weapon {0}'.format(weapon))
     weapon = weapons[weapon]

@@ -1,6 +1,6 @@
 from equanimity.const import E
 from ..base import create_comp
-from rpc_base import RPCTestBase
+from .rpc_base import RPCTestBase
 
 
 class StrongholdTest(RPCTestBase):

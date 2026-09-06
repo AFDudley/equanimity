@@ -1,6 +1,6 @@
 #!/usr/bin/env python
 """creates the World object and populates it with fields. VERY DESTRUCTIVE."""
-from common import hack_syspath
+from .common import hack_syspath
 hack_syspath(__file__)
 
 from equanimity.world import World

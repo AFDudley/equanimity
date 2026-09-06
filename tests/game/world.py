@@ -65,7 +65,7 @@ class WorldTest(FlaskTestDB):
     def test_populate_fields(self, mock_populate):
         w = World()
         p = Player('xxx', 'xxx@example.com', 'xxxpassword')
-        for f in w.fields.itervalues():
+        for f in w.fields.values():
             f.owner = p
         w._populate_fields()
         calls = [call(kind='Scient', size=1) for x in w.fields]
@@ -95,7 +95,7 @@ class WorldTest(FlaskTestDB):
         self.assertEqual(len(w.fields), 0)
         w._create_fields()
         self.assertEqual(len(list(w.grid.iter_coords())), len(w.fields))
-        for c, f in w.fields.iteritems():
+        for c, f in w.fields.items():
             self.assertTrue(w.grid.in_bounds(c))
             self.assertEqual(f.world_coord, c)
             self.assertEqual(f.element, I)
@@ -109,7 +109,7 @@ class WorldTest(FlaskTestDB):
         p = Player('xxx', 'xxx@example.com', 'xxxpassword')
         w.players.add(p)
         w._distribute_fields_to_players()
-        for f in w.fields.itervalues():
+        for f in w.fields.values():
             self.assertEqual(f.owner, p)
 
 
@@ -129,7 +129,7 @@ class WorldTestRealGrid(FlaskTestDB):
         self.assertEqual(len(w.grid), len(list(w.grid.iter_coords())))
         self.assertEqual(len(w.grid) % 2, 1)
         w._distribute_fields_to_players()
-        pf = [f for f in w.fields.itervalues() if f.owner == p]
-        qf = [f for f in w.fields.itervalues() if f.owner == q]
+        pf = [f for f in w.fields.values() if f.owner == p]
+        qf = [f for f in w.fields.values() if f.owner == q]
         self.assertEqual(len(pf), len(qf))
         self.assertEqual(len(pf) + len(qf) + 1, len(w.fields))

@@ -1,8 +1,8 @@
 from equanimity.vestibule import Vestibule
 from server.rpc.vestibule import _get_vestibule
 from ..base import FlaskTestDB
-from users import UserTestMixin
-from rpc_base import RPCTestBase
+from .users import UserTestMixin
+from .rpc_base import RPCTestBase
 
 
 class VestibuleToolsTest(FlaskTestDB, UserTestMixin):

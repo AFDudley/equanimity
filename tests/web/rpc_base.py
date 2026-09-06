@@ -1,7 +1,7 @@
 from uuid import uuid1
 from flask.ext.jsonrpc.proxy import ServiceProxy
 from flask import json
-from users import UserTestMixin
+from .users import UserTestMixin
 from ..base import FlaskTestDBWorld, create_comp
 
 

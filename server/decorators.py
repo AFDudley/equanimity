@@ -27,7 +27,7 @@ def api(f):
             except ValueError:
                 abort(400)
         file_data = {}
-        for name, upload in request.files.items():
+        for name, upload in list(request.files.items()):
             file_data[name] = upload
         file_data = variabledecode.variable_decode(file_data)
         g.api_data.update(file_data)
@@ -118,14 +118,14 @@ def commit(f):
         try:
             r = f(*args, **kwargs)
         except Exception as e:
-            print traceback.format_exc()
-            print 'RPC function error:', str(e)
+            print(traceback.format_exc())
+            print('RPC function error:', str(e))
             raise
         try:
             transaction.commit()
         except Exception as e:
-            print traceback.format_exc()
-            print 'Commit error:', str(e)
+            print(traceback.format_exc())
+            print('Commit error:', str(e))
             raise
         return r
     return wrapped

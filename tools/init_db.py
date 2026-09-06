@@ -1,6 +1,6 @@
 #!/usr/bin/env python
 
-from common import hack_syspath
+from .common import hack_syspath
 hack_syspath(__file__)
 import argparse
 from equanimity.world import init_db

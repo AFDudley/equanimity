@@ -1,5 +1,5 @@
 from voluptuous import Schema, Any
-from battle import BattleTestBase
+from .battle import BattleTestBase
 
 
 class InfoTest(BattleTestBase):
@@ -13,10 +13,10 @@ class InfoTest(BattleTestBase):
     def _setup_schemas(self):
         self.clock_schema = Schema(dict(clock=dict(dob=int, elapsed=int,
                                                    state=dict)))
-        self._field_clock_schema = dict(season=unicode)
+        self._field_clock_schema = dict(season=str)
         self._queue_schema = dict(uid=int, slot=[int, int])
         self._field_schema = dict(
-            owner=int, element=unicode, coordinate=[int, int], state=unicode,
+            owner=int, element=str, coordinate=[int, int], state=str,
             clock=self._field_clock_schema, queue=[self._queue_schema],
             battle=Any(None, int),
         )
@@ -32,17 +32,17 @@ class InfoTest(BattleTestBase):
             battle=dict(uid=int, timer=self._battle_timer_schema),
         ))
         self._unit_schema = dict(
-            comp=dict, element=unicode, name=unicode, location=list,
-            dob=unicode, dod=None, uid=int, chosen_location=list, size=int,
+            comp=dict, element=str, name=str, location=list,
+            dob=str, dod=None, uid=int, chosen_location=list, size=int,
             weapon=dict, weapon_bonus=dict, equip_limit=dict,
-            sex=unicode, move=int
+            sex=str, move=int
         )
         self.unit_schema = Schema(dict(unit=self._unit_schema))
         self._combatant_squad_schema = dict(
-            name=unicode, owner=int, units=[self._unit_schema]
+            name=str, owner=int, units=[self._unit_schema]
         )
         self.combatant_schema = Schema(dict(
-            username=unicode, uid=int, squad=self._combatant_squad_schema
+            username=str, uid=int, squad=self._combatant_squad_schema
         ))
         self.battle_schema = Schema(dict(battle=dict(
             timer=self._battle_timer_schema, defender=self.combatant_schema,
@@ -51,7 +51,7 @@ class InfoTest(BattleTestBase):
         )))
         self.field_battle_schema = self.battle_schema
         self._squad_schema = Schema(dict(
-            name=unicode, units=[int], stronghold=list,
+            name=str, units=[int], stronghold=list,
             stronghold_pos=Any(None, int), queued_field=Any(None, int)
         ))
         self._silo_schema = Schema(dict(comp=dict, limit=dict))
@@ -66,11 +66,11 @@ class InfoTest(BattleTestBase):
         over json (I don't know why its bitching about comparing unicode to
         nonunicode """
         data = {}
-        for k, v in expect.iteritems():
-            if isinstance(k, basestring):
-                k = unicode(k)
-            if isinstance(v, basestring):
-                v = unicode(v)
+        for k, v in expect.items():
+            if isinstance(k, str):
+                k = str(k)
+            if isinstance(v, str):
+                v = str(v)
             elif isinstance(v, tuple):
                 v = list(v)
             elif isinstance(v, dict):

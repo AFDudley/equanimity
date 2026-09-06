@@ -67,7 +67,7 @@ class InitialStateTest(TestCase):
                             units=[2], grid=None, owners=[7, 7])
         i = InitialState(log)
         self.assertEqual(i.player_names, ('test',))
-        for k, v in log.iteritems():
+        for k, v in log.items():
             if k != 'players':
                 self.assertEqual(getattr(i, k), v)
 
@@ -83,7 +83,7 @@ class BattleModuleTestBase(FlaskTestDBWorld):
         self.battle.log.actions.append(Action(**action_kwargs))
 
     def _add_actions(self, count, **action_kwargs):
-        [self._add_action(**action_kwargs) for i in xrange(count)]
+        [self._add_action(**action_kwargs) for i in range(count)]
 
     def _check(self):
         self.s.check(self.battle)
@@ -258,7 +258,7 @@ class StateTest(BattleModuleTestBase):
     def test_game_over_not_enough_damage(self):
         # test for game over check, where attacker was not able to kill
         self._add_actions(4)
-        for i in xrange(4):
+        for i in range(4):
             self.s.num = 4
             self.s.old_defsquad_hp *= 2
             self._check()
@@ -289,7 +289,7 @@ class StateTest(BattleModuleTestBase):
     def test_game_over_everyone_passed(self):
         # test for game over, where both sides passed
         self._add_actions(8)
-        for i in xrange(8):
+        for i in range(8):
             self.s.num = i + 1
             self._check()
         self.assertGameOver(self.defender, 'Both sides passed')
@@ -342,7 +342,7 @@ class GameTest(BattleTestBase):
         dmg_q = self.battle.map_queue()
         self.assertTrue(dmg_q)
         self.assertIn(dfdr.uid, dmg_q)
-        for uid, dmg in dmg_q.iteritems():
+        for uid, dmg in dmg_q.items():
             if uid == dfdr.uid:
                 self.assertEqual(dmg, [[100, 2]])
             else:
@@ -414,7 +414,7 @@ class GameTest(BattleTestBase):
             u.hp = 0
         self.assertEqual(defsquad, self.battle.battlefield.defsquad)
         self.assertIn(defsquad, self.battle.battlefield.squads)
-        self.assertFalse(filter(lambda x: x.hp > 0, defsquad))
+        self.assertFalse([x for x in defsquad if x.hp > 0])
         self.battle._clean_up_dead_units(self.battle.battlefield.squads)
         self.assertIsNone(defsquad.stronghold)
         self.assertIsNone(defsquad.stronghold_pos)
@@ -581,11 +581,11 @@ class BattleProcessActionTest(BattleTestBase):
             if n % 2:
                 self.assertEqual(act.when, actions[n - 1].when)
         # All times should be ascending
-        for i in reversed(range(1, n)):
+        for i in reversed(list(range(1, n))):
             self.assertGreaterEqual(actions[i].when,
                                     actions[i - 1].when)
         # All times should definitely be greater across plies
-        for i in reversed(range(3, n, 2)):
+        for i in reversed(list(range(3, n, 2))):
             self.assertGreater(actions[i].when, actions[i - 2].when)
         # Processing an action should work as expected
         act = Action(type='pass', unit=self.unit(7))

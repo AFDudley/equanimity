@@ -15,12 +15,12 @@ from frozendict import frozendict
 from BTrees.OOBTree import OOBTree
 from BTrees.IOBTree import IOBTree
 from random import choice, randrange, sample, shuffle, randint
-from clock import WorldClock
-from const import ELEMENTS, ORTH
-from stone import Stone, Composition
-from grid import Grid, SquareGrid
-from player import WorldPlayer, PlayerGroup
-from db import AutoID
+from .clock import WorldClock
+from .const import ELEMENTS, ORTH
+from .stone import Stone, Composition
+from .grid import Grid, SquareGrid
+from .player import WorldPlayer, PlayerGroup
+from .db import AutoID
 from server import db
 
 
@@ -50,14 +50,14 @@ def init_db(reset=False, verbose=False, grid_radius=8, square_grid=False):
                  vestibule_uid=lambda: AutoID('vestibule'),
                  grid=grid)
 
-    for k, v in start.iteritems():
+    for k, v in start.items():
         if reset:
             db[k] = v()
         else:
             if k not in db:
                 db[k] = v()
         if verbose:
-            print k, db[k]
+            print(k, db[k])
     transaction.commit()
 
 
@@ -70,7 +70,7 @@ class World(Persistent):
     @classmethod
     def create(cls, **kwargs):
         w = cls(**kwargs)
-        print 'Creating world'
+        print('Creating world')
         w.persist()
         return w
 
@@ -143,7 +143,7 @@ class World(Persistent):
         To be called only after assigning initial fields to all players,
         and before the game begins.
         """
-        for f in self.fields.values():
+        for f in list(self.fields.values()):
             kind = None
             if f.owner != self.player:
                 kind = 'Scient'
@@ -168,7 +168,7 @@ class World(Persistent):
 
     def _create_fields(self):
         """ Creates all fields used in a game. """
-        from field import Field
+        from .field import Field
         fields = {}
         for coord in self.grid.iter_coords():
             """

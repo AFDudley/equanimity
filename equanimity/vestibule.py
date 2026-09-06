@@ -1,5 +1,5 @@
 from persistent import Persistent
-from world import World, PlayerGroup
+from .world import World, PlayerGroup
 from server import db
 
 
@@ -33,7 +33,7 @@ class Vestibule(Persistent):
     def start(self):
         """ Create a World for these players """
         w = World.create()
-        w.players.add_all(self.players.players.values())
+        w.players.add_all(list(self.players.players.values()))
         w.start()
         self.world = w.uid
         return w

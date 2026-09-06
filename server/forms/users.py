@@ -17,7 +17,7 @@ class UniqueValidator(FancyValidator):
 
 
 class UsernameExistsValidator(FancyValidator):
-    messages = dict(not_found=u'Username %(username)s not found.')
+    messages = dict(not_found='Username %(username)s not found.')
 
     def _validate_python(self, value, state):
         state.user = Player.get_by_username(value)

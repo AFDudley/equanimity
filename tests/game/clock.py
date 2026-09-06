@@ -12,7 +12,7 @@ class WorldClockTest(BaseTest):
     def test_create(self):
         w = WorldClock()
         self.assertEqual(sorted(CLOCK.keys()), sorted(w._current.keys()))
-        for v in w._current.values():
+        for v in list(w._current.values()):
             self.assertEqual(v, 1)
 
     @patch('equanimity.clock.now')
@@ -97,13 +97,13 @@ class WorldClockTestDB(FlaskTestDBWorld):
     def test_change_day(self, mock_change):
         fields = self.world.fields
         self.w.change_day(fields)
-        mock_change.assert_has_calls([call(f) for f in fields.values()])
+        mock_change.assert_has_calls([call(f) for f in list(fields.values())])
 
     @patch('equanimity.field.FieldClock.change_season')
     def test_change_season(self, mock_change):
         fields = self.world.fields
         self.w.change_season(fields)
-        mock_change.assert_has_calls([call() for f in fields.values()])
+        mock_change.assert_has_calls([call() for f in list(fields.values())])
 
 
 class FieldClockTest(TestCase):

@@ -6,7 +6,7 @@ from equanimity.player import Player
 from equanimity.grid import Hex
 from equanimity.const import E
 from ..base import create_comp
-from rpc_base import RPCTestBase
+from .rpc_base import RPCTestBase
 
 
 class BattleTestBase(RPCTestBase):
@@ -89,7 +89,7 @@ class BattleTestBiggerGrid(BattleTestBase):
         wep = Bow(E, create_comp(earth=0))
         t.equip(wep)
         self._setup_game(atksquad, defsquad)
-        print 'Radius:', self.f.grid.radius
+        print('Radius:', self.f.grid.radius)
         self.f.place_scient(s, Hex(2, 4))
         self.f.place_scient(t, Hex(1, 1))
         self.battle.start()

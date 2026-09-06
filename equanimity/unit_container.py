@@ -9,11 +9,11 @@ from persistent.list import PersistentList
 from persistent.mapping import PersistentMapping
 from operator import attrgetter
 
-from stone import Stone
-from const import ELEMENTS, WEP_LIST, OPP, ORTH
-from units import Scient, rand_unit
-from weapons import rand_weapon, weapons
-from helpers import validate_length, rand_string, rand_element
+from .stone import Stone
+from .const import ELEMENTS, WEP_LIST, OPP, ORTH
+from .units import Scient, rand_unit
+from .weapons import rand_weapon, weapons
+from .helpers import validate_length, rand_string, rand_element
 
 
 SQUAD_NAME_LEN = dict(min=1, max=64)
@@ -222,7 +222,7 @@ class Squad(Container):
 
     def _fill_default_units(self, element, set_name=False):
         if element is None:
-            raise("Kind requires element from {0}.".format(ELEMENTS))
+            raise "Kind requires element from {0}."
         # The code below creates 4 units of element with a comp
         # of (4,2,2,0). Each unit is equiped with a unique weapon.
         s = Stone()

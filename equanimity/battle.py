@@ -18,12 +18,12 @@ from operator import attrgetter
 from functools import partial
 
 from server import db
-from battlefield import Battlefield
-from units import Unit
-from grid import Hex
-from const import PLY_TIME
-from helpers import now, timestamp, PersistentKwargs
-from worldtools import get_world
+from .battlefield import Battlefield
+from .units import Unit
+from .grid import Hex
+from .const import PLY_TIME
+from .helpers import now, timestamp, PersistentKwargs
+from .worldtools import get_world
 
 
 class BattleError(Exception):
@@ -380,7 +380,7 @@ class Battle(Persistent):
     def map_queue(self):
         """apply unit mapping to units in queue."""
         queue = self.battlefield.get_dmg_queue()
-        return {key.uid: val for key, val in queue.iteritems()}
+        return {key.uid: val for key, val in queue.items()}
 
     def map_result(self, result):
         """ replaces unit references with their hash
@@ -409,8 +409,8 @@ class Battle(Persistent):
         diff = now() - when
         missed_plies = diff.seconds / PLY_TIME.seconds
         # Fill in 2 actions per missing ply
-        for i in xrange(missed_plies):
-            for j in xrange(2):
+        for i in range(missed_plies):
+            for j in range(2):
                 then = when + (i + 1) * PLY_TIME
                 act = Action(type='timed_out', when=then)
                 self._process_action(act)
@@ -574,7 +574,7 @@ class Battle(Persistent):
         dead_defenders = self._get_dead_units(self.battlefield.defsquad)
 
         # Record
-        u = lambda x: map(attrgetter('uid'), x)
+        u = lambda x: list(map(attrgetter('uid'), x))
         self.log.change_list = BattleChanges(u(victors), u(prisoners),
                                              u(dead_attackers),
                                              u(dead_defenders),

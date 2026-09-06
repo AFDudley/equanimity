@@ -1,7 +1,7 @@
 import os
 import transaction
 import pickle
-from itertools import izip, tee
+from itertools import tee
 from unittest import TestCase
 from mock import Mock
 from flask import url_for, json
@@ -28,7 +28,7 @@ def pairwise(iterable):
     "s -> (s0,s1), (s1,s2), (s2, s3), ..."
     a, b = tee(iterable)
     next(b, None)
-    return izip(a, b)
+    return zip(a, b)
 
 
 class BaseTest(TestCase):
@@ -166,7 +166,7 @@ class FlaskTest(BaseTest):
         self.assert200(response)
         self.assertValidSchema(response.json, schema, **kwargs)
 
-    def assertAPIError(self, response, field=None, value=unicode,
+    def assertAPIError(self, response, field=None, value=str,
                        fields=None, main=None):
         if fields is None:
             fields = {}

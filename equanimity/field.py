@@ -9,15 +9,15 @@ from persistent import Persistent
 from collections import OrderedDict
 from operator import attrgetter
 
-from worldtools import get_world
-from stone import Stone, get_element
-from grid import Grid, Hex
-from player import WorldPlayer
-from battle import Battle
-from stronghold import Stronghold
-from clock import FieldClock
-from unit_container import Squad
-from const import FIELD_BATTLE
+from .worldtools import get_world
+from .stone import Stone, get_element
+from .grid import Grid, Hex
+from .player import WorldPlayer
+from .battle import Battle
+from .stronghold import Stronghold
+from .clock import FieldClock
+from .unit_container import Squad
+from .const import FIELD_BATTLE
 
 
 class FieldQueue(Persistent):
@@ -54,7 +54,7 @@ class FieldQueue(Persistent):
 
     def as_array(self):
         return [dict(squad=sq.api_view(), slot=k)
-                for k, sq in self.queue.iteritems()]
+                for k, sq in self.queue.items()]
 
 
 class Field(Persistent):
@@ -211,7 +211,7 @@ class Field(Persistent):
         stone_list = []
         for tile in self.grid.iter_tiles():
             stone = Stone()
-            for suit, value in tile.comp.iteritems():
+            for suit, value in tile.comp.items():
                 stone[suit] += value / 8  # this 8 will need to be tweaked.
             if stone.value() != 0:
                 stone_list += [stone]
@@ -222,7 +222,7 @@ class Field(Persistent):
         # this uses get_tile_comps so the / 8 is only maintained in one place.
         limit = {'Earth': 0, 'Fire': 0, 'Ice': 0, 'Wind': 0}
         for stone in self.get_tile_comps():
-            for element in limit.keys():
+            for element in list(limit.keys()):
                 limit[element] += stone[element]
         return self.stronghold.silo.set_limit(limit)
 
@@ -232,7 +232,7 @@ class Field(Persistent):
     def plant(self):
         """Plants from self.plantlings"""
         if self.stronghold.farm.produce(self.plantings):
-            for loc, comp in self.plantings.iteritems():
+            for loc, comp in self.plantings.items():
                 stone = self.stronghold.silo.get(comp)
                 self.grid.imbue_tile(loc, stone)
                 self.grid.get(loc)._p_changed = 1

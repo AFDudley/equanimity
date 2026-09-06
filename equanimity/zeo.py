@@ -7,7 +7,7 @@ Copyright (c) 2013 A. Frederick Dudley. All rights reserved.
 from ZEO import ClientStorage
 from ZODB import DB
 import transaction
-from player import Player
+from .player import Player
 
 #ZODB needs to log stuff
 import logging

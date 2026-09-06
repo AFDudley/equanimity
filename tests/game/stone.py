@@ -7,7 +7,7 @@ from ..base import create_comp
 class CompositionTest(TestCase):
 
     def assertValidComposition(self, c, val):
-        for k, v in c.iteritems():
+        for k, v in c.items():
             self.assertIn(k, ELEMENTS)
             self.assertEqual(v, val)
 

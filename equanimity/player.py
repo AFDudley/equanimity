@@ -11,9 +11,10 @@ from persistent import Persistent
 from datetime import datetime
 from flask.ext.login import UserMixin
 from flask import current_app
-from const import WORLD_UID
-from worldtools import get_world
+from .const import WORLD_UID
+from .worldtools import get_world
 from server import bcrypt, db
+from functools import reduce
 
 
 PASSWORD_LEN = dict(max=64, min=8)
@@ -78,7 +79,7 @@ class Player(Persistent, UserMixin):
 
     def get_fields(self, world):
         w = get_world(world)
-        return {c: f for c, f in w.fields.iteritems() if f.owner == self}
+        return {c: f for c, f in w.fields.items() if f.owner == self}
 
     def get_visible_fields(self, world):
         w = get_world(world)
@@ -89,8 +90,8 @@ class Player(Persistent, UserMixin):
         return fields
 
     def get_squads(self, world):
-        squads = (f.stronghold.squads.items.values()
-                  for f in self.get_fields(world).values())
+        squads = (list(f.stronghold.squads.items.values())
+                  for f in list(self.get_fields(world).values()))
         return list(chain.from_iterable(squads))
 
     @property
@@ -151,7 +152,7 @@ class Player(Persistent, UserMixin):
     """
 
     def get_id(self):
-        return unicode(self.uid)
+        return str(self.uid)
 
     def __repr__(self):
         return '<{0}: {1}>'.format(self.__class__.__name__, self.uid)
@@ -230,7 +231,7 @@ class PlayerGroup(Persistent):
             wp = WorldPlayer.get_or_create()
         if self._leader is None:
             if allow_world:
-                players = self.players.values()
+                players = list(self.players.values())
             else:
                 players = [p for p in self if p != wp]
             if players:
@@ -252,4 +253,4 @@ class PlayerGroup(Persistent):
         self._leader = player
 
     def __iter__(self):
-        return self.players.itervalues()
+        return iter(self.players.values())

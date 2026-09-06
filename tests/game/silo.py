@@ -38,7 +38,7 @@ class SiloTest(TestCase):
     def test_imbue_list(self):
         s = Silo()
         self.assertEqual(s.comp, Composition(0))
-        nums = range(1, 10)
+        nums = list(range(1, 10))
         comps = [Composition(x) for x in nums]
         s.imbue_list(comps)
         self.assertEqual(s.value, sum(nums) * 4)

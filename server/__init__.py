@@ -39,12 +39,12 @@ def setup_login_manager(app):
 
 
 def register_blueprints(app):
-    from views.frontend import frontend
-    from views.users import users
-    from rpc.stronghold import stronghold
-    from rpc.battle import battle
-    from rpc.info import info
-    from rpc.vestibule import vestibule
+    from .views.frontend import frontend
+    from .views.users import users
+    from .rpc.stronghold import stronghold
+    from .rpc.battle import battle
+    from .rpc.info import info
+    from .rpc.vestibule import vestibule
     app.register_blueprint(frontend)
     app.register_blueprint(users)
     app.register_blueprint(stronghold)

@@ -25,7 +25,7 @@ class UnitsTest(FlaskTestDB):
     def test_create_no_name(self):
         self.u = Unit(E, self.comp)
         self.assertIsNot(self.u.name, None)
-        self.assertTrue(isinstance(self.u.name, basestring))
+        self.assertTrue(isinstance(self.u.name, str))
 
     def test_create_sex(self):
         u = Unit(E, self.comp, sex='male')
@@ -154,7 +154,7 @@ class NescientTest(FlaskTestDB):
     def test_create(self):
         self.assertEqual(self.nes.sex, 'female')
         self.assertEqual(self.nes.size, 2)
-        for p in self.nes.body.itervalues():
+        for p in self.nes.body.values():
             self.assertIsNot(p, None)
 
         for el in ELEMENTS:
@@ -206,10 +206,10 @@ class NescientTest(FlaskTestDB):
     def test_take_body(self):
         nes = Nescient(I, create_comp(ice=128))
         body = nes.body
-        for p in body.itervalues():
+        for p in body.values():
             self.assertEqual(p.nescient, nes)
         self.nes.take_body(body)
-        for p in body.itervalues():
+        for p in body.values():
             self.assertEqual(p.nescient, self.nes)
         self.assertEqual(self.nes.body, body)
 

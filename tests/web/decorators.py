@@ -1,12 +1,12 @@
 from unittest import TestCase
 from mock import patch
 from os import urandom
-from StringIO import StringIO
+from io import StringIO
 from flask import Blueprint, url_for
 from equanimity.world import init_db
 from server import db, create_app
 from server.decorators import script, api, ratelimit, commit
-from users import UserTestBase
+from .users import UserTestBase
 from ..base import FlaskTest
 
 
@@ -110,7 +110,7 @@ class RateLimitDecoratorTest(TestCase):
         with self.app.test_request_context('/'):
             url = url_for('test.test')
 
-        for i in xrange(limit - 1):
+        for i in range(limit - 1):
             r = client.get(url)
             self.assertEqual(r.status_code, 200)
             self.assertIn('OK', r.data)

@@ -84,5 +84,5 @@ def get_vestibule(vestibule_id):
 @jsonrpc.method('vestibule.list() -> dict', validate=True)
 @require_login
 def list_vestibules():
-    vestibules = db['vestibules'].itervalues()
+    vestibules = iter(db['vestibules'].values())
     return dict(vestibules=[v.api_view() for v in vestibules])

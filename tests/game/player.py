@@ -122,7 +122,7 @@ class PlayerGroupTest(FlaskTestDB):
         players = [self.p, self.q]
         self.assertFalse(self.pg.players)
         self.pg.add_all(players)
-        self.assertEqual(players, self.pg.players.values())
+        self.assertEqual(players, list(self.pg.players.values()))
         for p in players:
             self.assertTrue(self.pg.has(p))
 

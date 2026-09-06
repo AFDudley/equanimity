@@ -7,9 +7,9 @@ Copyright (c) 2013 A. Frederick Dudley. All rights reserved.
 """contains battlefield objects"""
 from datetime import datetime
 from bidict import inverted
-from stone import Stone, Composition
-from units import Scient, Nescient, Part
-from grid import Hex, HexCube
+from .stone import Stone, Composition
+from .units import Scient, Nescient, Part
+from .grid import Hex, HexCube
 
 """
 Refactoring notes:
@@ -52,7 +52,7 @@ class Battlefield(object):
 
     def make_parts(self, part_locs):
         new_body = {}
-        for name, part in part_locs.iteritems():
+        for name, part in part_locs.items():
             new_body[name] = Part(None, part)
         return new_body
 
@@ -96,13 +96,13 @@ class Battlefield(object):
 
     def body_on_grid(self, body):
         """checks if a body is grid.in_bounds"""
-        for part in body.itervalues():
+        for part in body.values():
             if self.grid.in_bounds(part.location):
                 return True
         return False
 
     def body_within_grid(self, body):
-        for part in body.itervalues():
+        for part in body.values():
             if not self.grid.in_bounds(part.location):
                 return False
         return True
@@ -111,10 +111,10 @@ class Battlefield(object):
         """checks if nescient can move to body."""
         if not self.body_within_grid(body):
             return False
-        for part in body.itervalues():
+        for part in body.values():
             tile = self.grid.get(part.location)
             empty = (tile.contents is None)
-            in_self = (tile.contents in nescient.body.itervalues())
+            in_self = (tile.contents in iter(nescient.body.values()))
             ctype = getattr(tile.contents, '__class__', None)
             is_stone = (ctype == Stone)
             if not empty and not in_self and not is_stone:
@@ -126,7 +126,7 @@ class Battlefield(object):
         if not self.can_move_nescient(new_body, nescient):
             msg = 'Nescient cannot be moved to {0}'
             raise ValueError(msg.format(new_body))
-        for part in new_body.itervalues():
+        for part in new_body.values():
             self.grid.get(part.location).contents = part
         nescient.take_body(new_body)
         nescient.location = nescient.body['right'].location
@@ -288,9 +288,9 @@ class Battlefield(object):
         # Determine ranges that the nonprimary coordinates follow
         pval = getattr(t, primary)
         if pval < 0:
-            r = range(0, -pval + 1)
+            r = list(range(0, -pval + 1))
         else:
-            r = range(0, -pval - 1, -1)
+            r = list(range(0, -pval - 1, -1))
         # Create the coordinates along the AOE cross-sectional line
         hex_cubes = []
         for a, b in zip(r, reversed(r)):
@@ -317,7 +317,7 @@ class Battlefield(object):
         weapon = atkr.weapon
         aloc = atkr.location
         if hasattr(defdr, 'body'):
-            dlocs = [part.location for part in defdr.body.itervalues()]
+            dlocs = [part.location for part in defdr.body.values()]
         else:
             dlocs = [defdr.location]
         dmg_lst = []
@@ -389,12 +389,12 @@ class Battlefield(object):
 
     def get_dmg_queue(self):
         """returns a copy of the dmg_queue."""
-        return {unit: dmgs[:] for unit, dmgs in self.dmg_queue.iteritems()}
+        return {unit: dmgs[:] for unit, dmgs in self.dmg_queue.items()}
 
     def apply_queued(self):
         """applies damage to targets stored in dmg_queue"""
         defdr_HPs = []
-        for unit, dmgs in self.dmg_queue.iteritems():
+        for unit, dmgs in self.dmg_queue.items():
             total = 0
             for n, dmg_tick in enumerate(dmgs):
                 total += dmg_tick[0]

@@ -10,7 +10,7 @@ import string
 from persistent import Persistent
 from functools import wraps
 from threading import Lock
-from const import ELEMENTS
+from .const import ELEMENTS
 from calendar import timegm
 from datetime import datetime
 
@@ -21,7 +21,7 @@ def validate_length(seq, **limits):
 
 
 def rand_string(len=8):
-    return ''.join(random.choice(string.letters) for i in xrange(len))
+    return ''.join(random.choice(string.letters) for i in range(len))
 
 
 def rand_element():
@@ -66,7 +66,7 @@ class PersistentKwargs(Persistent):
 
     def __init__(self, *args, **kwargs):
         super(PersistentKwargs, self).__init__(*args, **kwargs)
-        for k, v in kwargs.iteritems():
+        for k, v in kwargs.items():
             setattr(self, k, v)
 
 

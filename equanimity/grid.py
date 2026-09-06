@@ -7,10 +7,11 @@ Copyright (c) 2013 A. Frederick Dudley. All rights reserved.
 import random
 from bidict import bidict, inverted
 from collections import namedtuple
-from itertools import product, ifilter
+from itertools import product
 
-from stone import Stone
-from helpers import classproperty
+from .stone import Stone
+from .helpers import classproperty
+from functools import reduce
 
 
 class Tile(Stone):
@@ -174,7 +175,8 @@ class Grid(Stone):
             self._setup_fresh_tiles(tiles=tiles)
         self._update_comp_value()
 
-    def get(self, (q, r)):
+    def get(self, xxx_todo_changeme):
+        (q, r) = xxx_todo_changeme
         if not self.in_bounds((q, r)):
             raise ValueError('{0} is out of bounds'.format((q, r)))
         return self.tiles[q][r]
@@ -213,7 +215,8 @@ class Grid(Stone):
         elif d.y > 0 and d.x < 0 and d.z <= 0:
             return 'Northwest'
 
-    def get_adjacent(self, (q, r), direction='all', filtered=True):
+    def get_adjacent(self, xxx_todo_changeme1, direction='all', filtered=True):
+        (q, r) = xxx_todo_changeme1
         h = Hex(q, r)
         if direction == 'all':
             tiles = [h + v for v in self.inverted_vectors]
@@ -238,7 +241,7 @@ class Grid(Stone):
         tilesets = [home]
         tiles = home
         union = lambda x, y: x | y
-        for i in xrange(distance):
+        for i in range(distance):
             adj = [self.get_adjacent(t, filtered=False) for t in tilesets[-1]]
             adj = reduce(union, adj)
             adj -= tiles
@@ -251,9 +254,10 @@ class Grid(Stone):
     def full(self):
         return (not list(self.unoccupied_coords()))
 
-    def in_bounds(self, (q, r)):
+    def in_bounds(self, xxx_todo_changeme2):
+        (q, r) = xxx_todo_changeme2
         vals = [q, r, q + r]
-        return all(map(lambda x: -self.radius <= x <= self.radius, vals))
+        return all([-self.radius <= x <= self.radius for x in vals])
 
     def iter_coords(self):
         """ Returns a coord list iterator. There may be a way to do it without
@@ -262,14 +266,14 @@ class Grid(Stone):
         coordinates, leaving a hex map.
         """
         if self.radius not in self._coords_cache:
-            span = xrange(-self.radius, self.radius + 1)
-            self._coords_cache[self.radius] = filter(self.in_bounds,
-                                                     product(span, span))
+            span = range(-self.radius, self.radius + 1)
+            self._coords_cache[self.radius] = list(filter(self.in_bounds,
+                                                     product(span, span)))
         return iter(self._coords_cache[self.radius])
 
     def placement_coords(self):
         """ Returns coords for one side of the field """
-        return ifilter(lambda x: x[0] > 0, self.iter_coords())
+        return filter(lambda x: x[0] > 0, self.iter_coords())
 
     def occupied_coords(self):
         return (t.location for t in self.iter_tiles() if t.occupied())
@@ -278,8 +282,8 @@ class Grid(Stone):
         return (t.location for t in self.iter_tiles() if not t.occupied())
 
     def iter_tiles(self):
-        for axis in self.tiles.itervalues():
-            for tile in axis.itervalues():
+        for axis in self.tiles.values():
+            for tile in axis.values():
                 yield tile
 
     def __contains__(self, thing):
@@ -337,7 +341,7 @@ class Grid(Stone):
                 msg = 'Need {0} tiles, only provided {1}'
                 raise ValueError(msg.format(self.size, len(tiles)))
             for i, j in self.iter_coords():
-                for suit, value in tiles[i][j].iteritems():
+                for suit, value in tiles[i][j].items():
                     self.comp[suit] += value
             for suit in self.comp:
                 self.comp[suit] /= self.size
@@ -349,7 +353,7 @@ class Grid(Stone):
         '''
         def random_tile(loc, stddev):
             s = Stone()
-            for e, v in comp.iteritems():
+            for e, v in comp.items():
                 val = int(random.gauss(v, stddev))
                 val = min(s.limit[e], s[e])
                 val = max(0, s[e])
@@ -364,13 +368,13 @@ class Grid(Stone):
         """ Sets self.comp to average of tiles' comps """
         c = Stone()
         for t in self.iter_tiles():
-            for e, v in t.comp.iteritems():
+            for e, v in t.comp.items():
                 c[e] = v
-        for e, v in c.iteritems():
+        for e, v in c.items():
             self.comp[e] = v / self.size
 
     def _count_tiles(self, tiles):
-        return sum([len(row) for row in tiles.itervalues()])
+        return sum([len(row) for row in tiles.values()])
 
 
 class SquareGrid(Stone):
@@ -381,13 +385,15 @@ class SquareGrid(Stone):
         super(SquareGrid, self).__init__(comp)
         self.radius = radius
 
-    def in_bounds(self, (x, y)):
+    def in_bounds(self, xxx_todo_changeme3):
+        (x, y) = xxx_todo_changeme3
         return (x >= 0 and x < self.radius and y >= 0 and y < self.radius)
 
     def iter_coords(self):
-        return product(xrange(self.radius), xrange(self.radius))
+        return product(range(self.radius), range(self.radius))
 
-    def get_adjacent(self, (x, y), direction='all', filtered=True):
+    def get_adjacent(self, xxx_todo_changeme4, direction='all', filtered=True):
+        (x, y) = xxx_todo_changeme4
         if direction == 'all':
             adj = [(x + 1, y + 1), (x + 1, y), (x + 1, y - 1), (x, y + 1),
                    (x, y - 1), (x - 1, y + 1), (x - 1, y), (x - 1, y - 1)]
@@ -396,5 +402,5 @@ class SquareGrid(Stone):
             adj = [(x + d.q, y + d.r)]
         adj = [Hex._make(a) for a in adj]
         if filtered:
-            adj = filter(self.in_bounds, adj)
+            adj = list(filter(self.in_bounds, adj))
         return set(adj)

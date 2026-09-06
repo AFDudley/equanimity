@@ -87,7 +87,7 @@ class BattlefieldTest(FlaskTestDBWorld):
     def test_make_parts(self):
         bf = self.create_battlefield()
         body = bf.make_parts(dict(x='east', y='west'))
-        for part in body.itervalues():
+        for part in body.values():
             self.assertIn(part.location, ['east', 'west'])
 
     def test_make_body(self):
@@ -108,8 +108,8 @@ class BattlefieldTest(FlaskTestDBWorld):
         bf = self.create_battlefield()
         body = bf.make_body((4, 4), 'North')
         self.assertTrue(bf.body_on_grid(body))
-        for p in body.itervalues():
-            p.location = map(lambda x: x - 200, p.location)
+        for p in body.values():
+            p.location = [x - 200 for x in p.location]
         self.assertFalse(bf.body_on_grid(body))
 
     def test_can_move_nescient(self):
@@ -117,7 +117,7 @@ class BattlefieldTest(FlaskTestDBWorld):
         body = bf.make_body((4, 4), 'North')
         nes = Nescient(E, create_comp(earth=128))
         self.assertTrue(bf.can_move_nescient(body, nes))
-        x, y = body.values()[0].location
+        x, y = list(body.values())[0].location
         bf.grid[x][y].contents = Scient(E, create_comp(earth=128))
         self.assertFalse(bf.can_move_nescient(body, nes))
 
@@ -132,7 +132,7 @@ class BattlefieldTest(FlaskTestDBWorld):
 
         # blocked movement
         del nes.__dict__['take_body']  # get rid of the mock to shut up pickle
-        x, y = body.values()[0].location
+        x, y = list(body.values())[0].location
         bf.grid[x][y].contents = Scient(E, create_comp(earth=128))
         self.assertRaises(ValueError, bf.move_nescient, body, nes)
 
@@ -363,7 +363,7 @@ class BattlefieldTest(FlaskTestDBWorld):
         s.unequip()
         wep = Wand(E, create_comp(earth=128))
         s.equip(wep)
-        for i in xrange(1, 4):
+        for i in range(1, 4):
             bf.move_scient(t.location, (i, i))
         self.assertEqual(bf.calc_damage(s, t), [[t, 164]])
 
@@ -377,13 +377,13 @@ class BattlefieldTest(FlaskTestDBWorld):
         s.unequip()
         wep = Glove(E, create_comp(earth=128))
         s.equip(wep)
-        for i in reversed(range(1, 4)):
+        for i in reversed(list(range(1, 4))):
             bf.move_scient(t.location, (i, i))
         bf.move_scient(t.location, (0, 1))
         self.assertEqual(bf.calc_damage(s, t), [[t, 384]])
 
         # defender out of range raises exception
-        for i in xrange(1, 8):
+        for i in range(1, 8):
             bf.move_scient(t.location, (i, i))
         self.assertRaises(ValueError, bf.calc_damage, s, t)
 
