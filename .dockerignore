@@ -1,0 +1,12 @@
+.git
+DBs
+*.fs
+*.fs.*
+__pycache__
+*.pyc
+.venv
+venv
+*.egg-info
+build
+.pytest_cache
+.tox
