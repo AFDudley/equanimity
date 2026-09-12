@@ -2,7 +2,7 @@ import time
 import transaction
 from threading import Lock
 from urllib.parse import urlparse, urlunparse
-from collections import Mapping
+from collections.abc import Mapping
 from server import db
 
 

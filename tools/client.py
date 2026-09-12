@@ -6,7 +6,7 @@ import requests
 from uuid import uuid1
 from argparse import ArgumentParser
 from flask import json
-from flask.ext.jsonrpc.proxy import ServiceProxy
+from flask_jsonrpc.proxy import ServiceProxy
 from urllib.parse import urljoin
 
 

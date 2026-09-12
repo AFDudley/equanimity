@@ -1,11 +1,11 @@
 import os
 import logging
 from formencode.htmlfill import render as render_form
-from flask.ext.seasurf import SeaSurf
-from flask.ext.zodb import ZODB
-from flask.ext.bcrypt import Bcrypt
-from flask.ext.login import LoginManager
-from flask.ext.jsonrpc import JSONRPC
+from flask_seasurf import SeaSurf
+from flask_zodb import ZODB
+from flask_bcrypt import Bcrypt
+from flask_login import LoginManager
+from flask_jsonrpc import JSONRPC
 from flask import Flask, g, Blueprint
 
 

@@ -1,5 +1,5 @@
 from functools import wraps
-from flask.ext.login import current_user
+from flask_login import current_user
 from equanimity.stronghold import Stronghold
 from equanimity.units import Unit
 from equanimity.battle import Battle

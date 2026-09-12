@@ -1,5 +1,5 @@
 from flask import Blueprint
-from flask.ext.login import current_user
+from flask_login import current_user
 from equanimity.vestibule import Vestibule
 from server import jsonrpc
 from server.decorators import require_login, commit

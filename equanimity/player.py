@@ -9,7 +9,7 @@ from collections import OrderedDict
 from itertools import chain
 from persistent import Persistent
 from datetime import datetime
-from flask.ext.login import UserMixin
+from flask_login import UserMixin
 from flask import current_app
 from .const import WORLD_UID
 from .worldtools import get_world

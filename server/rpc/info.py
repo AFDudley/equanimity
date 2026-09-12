@@ -1,5 +1,5 @@
 from flask import Blueprint
-from flask.ext.login import current_user
+from flask_login import current_user
 from server import jsonrpc
 from server.decorators import require_login
 from server.rpc.common import (get_field, get_unit, get_stronghold, get_world,

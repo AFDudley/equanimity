@@ -5,7 +5,7 @@ Created by AFD on 2013-08-05.
 Copyright (c) 2013 A. Frederick Dudley. All rights reserved.
 """
 import random
-from collections import Mapping
+from collections.abc import Mapping
 from persistent.mapping import PersistentMapping
 from operator import itemgetter
 from .helpers import rand_element

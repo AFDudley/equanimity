@@ -1,4 +1,4 @@
-from flask.ext.login import (login_required, login_user, logout_user,
+from flask_login import (login_required, login_user, logout_user,
                              current_user)
 from flask import Blueprint, g
 from equanimity.player import Player
