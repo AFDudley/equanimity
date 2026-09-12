@@ -1,7 +1,7 @@
 from unittest import TestCase
 from mock import patch
 from os import urandom
-from io import StringIO
+from io import BytesIO
 from flask import Blueprint, url_for
 from equanimity.world import init_db
 from server import db, create_app
@@ -39,7 +39,7 @@ class APIResponseProcessorTest(TestCase):
         @bad.route('/hey')
         @api
         def bad_view():
-            return ['hey']
+            return {'hey'}
 
         app.register_blueprint(bad)
         client = app.test_client()
@@ -71,7 +71,7 @@ class FileUploadTest(FlaskTest):
 
     @property
     def filedata(self):
-        return (StringIO(urandom(64)), 'xxx.png')
+        return (BytesIO(urandom(64)), 'xxx.png')
 
     def test_file_upload(self):
         r = self.post('users.login', data=dict(image=self.filedata))
@@ -113,11 +113,11 @@ class RateLimitDecoratorTest(TestCase):
         for i in range(limit - 1):
             r = client.get(url)
             self.assertEqual(r.status_code, 200)
-            self.assertIn('OK', r.data)
+            self.assertIn(b'OK', r.data)
 
         r = client.get(url)
         self.assertEqual(r.status_code, 400)
-        self.assertIn('hit the rate limit', r.data)
+        self.assertIn(b'hit the rate limit', r.data)
 
 
 class CommitTest(TestCase):

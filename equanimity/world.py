@@ -128,7 +128,7 @@ class World(Persistent):
                 # Get random available adjacent coordinates for the cluster
                 if cluster_size:
                     adj = self.grid.get_adjacent(ours[0])
-                    extra = sample(adj, min(cluster_size, len(adj)))
+                    extra = sample(list(adj), min(cluster_size, len(adj)))
                     for x in extra:
                         if x in coords:
                             ours.append(coords.pop(coords.index(x)))

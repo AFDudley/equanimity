@@ -42,8 +42,9 @@ class PlayerTestWorld(FlaskTestDBWorld):
         self.world.fields[(0, 0)].stronghold._add_squad(sqa)
         self.world.fields[(0, 1)].stronghold._add_squad(sqb)
 
-        self.assertEqual(sorted(player.get_squads(self.world.uid)),
-                         sorted([sqa, sqb]))
+        key = lambda sq: tuple(u.uid for u in sq)
+        self.assertEqual(sorted(player.get_squads(self.world.uid), key=key),
+                         sorted([sqa, sqb], key=key))
 
     @patch.object(Player, 'get_visible_fields')
     def test_world_view(self, mock_get):

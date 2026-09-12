@@ -125,10 +125,10 @@ class BattleTestBase(BattleModuleTestBase):
 
     @property
     def units(self):
-        return sorted(list(itertools.chain(
+        return sorted(itertools.chain(
             self.defender.get_squads(self.world.uid)[0],
             self.attacker.get_squads(self.world.uid)[0]
-        )))
+        ), key=lambda u: u.uid)
 
     def _place_squads(self):
         self.f.rand_place_squad(self.attacker.get_squads(self.world.uid)[0])

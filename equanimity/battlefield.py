@@ -340,7 +340,7 @@ class Battlefield(object):
                 temp_dmg = self.dmg(atkr, defdr)
                 # currently the only non-full, non-DOT AOE weapon
                 if weapon.type == 'Wand':
-                    temp_dmg /= area
+                    temp_dmg //= area
                 dmg_lst.append([defdr, temp_dmg])
         elif weapon.type in self.ranged:
             # this is a placeholder until calc_ranged is written.
@@ -349,7 +349,7 @@ class Battlefield(object):
             dmg_lst.append([defdr, self.dmg(atkr, defdr)])
 
         if weapon.type in self.DOT:
-            dmg_lst = [(t[0], t[1] / weapon.time) for t in dmg_lst]
+            dmg_lst = [(t[0], t[1] // weapon.time) for t in dmg_lst]
 
         return [[unit, dmg] for unit, dmg in dmg_lst if dmg]
 

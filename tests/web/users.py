@@ -67,10 +67,11 @@ class UserTestMixin(object):
     def assertNotLoggedIn(self):
         r = self.get('frontend.index')
         self.assert200(r)
-        self.assertNotIn(self.username, r.data)
-        self.assertNotIn('Logout', r.data)
-        self.assertIn('Login', r.data)
-        self.assertIn('Signup', r.data)
+        data = r.data.decode('utf-8')
+        self.assertNotIn(self.username, data)
+        self.assertNotIn('Logout', data)
+        self.assertIn('Login', data)
+        self.assertIn('Signup', data)
 
     def assertUserCount(self, ct):
         self.assertEqual(self.db['player_uid'].uid, ct)

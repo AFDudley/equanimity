@@ -1,4 +1,5 @@
 from equanimity.const import E
+from equanimity.world import World
 from ..base import create_comp
 from .rpc_base import RPCTestBase
 
@@ -160,7 +161,8 @@ class StrongholdTest(RPCTestBase):
 
     def test_place_unit_no_stronghold(self):
         sq = self.test_form_squad()
-        self.s.squads[sq['stronghold_pos']].stronghold = None
-        self.s.squads[sq['stronghold_pos']].stronghold_pos = None
+        stronghold = World.get(self.world.uid).fields[self.loc].stronghold
+        stronghold.squads[sq['stronghold_pos']].stronghold = None
+        stronghold.squads[sq['stronghold_pos']].stronghold_pos = None
         r = self.proxy.place_unit(sq['units'][0], [1, 1])
         self.assertError(r, 'isn\'t in a stronghold')

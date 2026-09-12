@@ -1,4 +1,4 @@
-from mock import patch, Mock, MagicMock
+from mock import patch, Mock, MagicMock, PropertyMock
 from voluptuous import Schema
 from equanimity.grid import Hex
 from equanimity.const import E, F, I
@@ -367,7 +367,7 @@ class StrongholdTest(FlaskTestDBWorld):
         self.assertEqual(sq.stronghold, self.s)
         self.assertIsNot(sq.stronghold_pos, None)
 
-    @patch('equanimity.grid.Grid.value')
+    @patch('equanimity.grid.Grid.value', new_callable=PropertyMock)
     def test_form_squad_error(self, mock_value):
         mock_value.return_value = 128
         self.assertEqual(len(self.s.free), 0)

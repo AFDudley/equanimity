@@ -232,7 +232,7 @@ class Grid(Stone):
         """ Returns the vector for direction, and the vector for the direction
         next to it (to the right). These vectors can be used to triangulate
         the map """
-        dirnum = self.directions[:direction]
+        dirnum = self.directions.inv[direction]
         rightdir = self.directions[(dirnum + 1) % len(self.directions)]
         return (self.vectors[direction], self.vectors[rightdir])
 
@@ -323,7 +323,7 @@ class Grid(Stone):
     def _triangulate(cls, n):
         # https://en.wikipedia.org/wiki/Triangular_number
         # Essentially a factorial for addition instead of multiplication
-        return (n * (n + 1)) / 2
+        return (n * (n + 1)) // 2
 
     @classmethod
     def compute_size(cls, radius):
@@ -346,7 +346,7 @@ class Grid(Stone):
                 for suit, value in tiles[i][j].items():
                     self.comp[suit] += value
             for suit in self.comp:
-                self.comp[suit] /= self.size
+                self.comp[suit] //= self.size
         self.tiles = tiles
 
     def _setup_tiles(self, comp, stddev=64):
@@ -373,7 +373,7 @@ class Grid(Stone):
             for e, v in t.comp.items():
                 c[e] = v
         for e, v in c.items():
-            self.comp[e] = v / self.size
+            self.comp[e] = v // self.size
 
     def _count_tiles(self, tiles):
         return sum([len(row) for row in tiles.values()])

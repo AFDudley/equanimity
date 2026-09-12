@@ -232,20 +232,20 @@ class HexGridTest(FlaskTestDB):
 
     def test_str(self):
         h = Grid(radius=1)
-        s = ("{0: {0: {'comp': {'Fire': 0, 'Earth': 0, 'Wind': 0, 'Ice': 0}, "
-             "'limit': {'Fire': 255, 'Earth': 255, 'Wind': 255, 'Ice': 255}}, "
-             "1: {'comp': {'Fire': 0, 'Earth': 0, 'Wind': 0, 'Ice': 0}, "
-             "'limit': {'Fire': 255, 'Earth': 255, 'Wind': 255, 'Ice': 255}}, "
-             "-1: {'comp': {'Fire': 0, 'Earth': 0, 'Wind': 0, 'Ice': 0}, "
-             "'limit': {'Fire': 255, 'Earth': 255, 'Wind': 255, 'Ice': 255}}},"
-             " 1: {0: {'comp': {'Fire': 0, 'Earth': 0, 'Wind': 0, 'Ice': 0}, "
-             "'limit': {'Fire': 255, 'Earth': 255, 'Wind': 255, 'Ice': 255}}, "
-             "-1: {'comp': {'Fire': 0, 'Earth': 0, 'Wind': 0, 'Ice': 0}, "
-             "'limit': {'Fire': 255, 'Earth': 255, 'Wind': 255, 'Ice': 255}}},"
-             " -1: {0: {'comp': {'Fire': 0, 'Earth': 0, 'Wind': 0, 'Ice': 0}, "
-             "'limit': {'Fire': 255, 'Earth': 255, 'Wind': 255, 'Ice': 255}}, "
-             "1: {'comp': {'Fire': 0, 'Earth': 0, 'Wind': 0, 'Ice': 0}, "
-             "'limit': {'Fire': 255, 'Earth': 255, 'Wind': 255, 'Ice': 255}}}}"
+        s = ("{-1: {0: {'comp': {'Earth': 0, 'Fire': 0, 'Ice': 0, 'Wind': 0}, "
+             "'limit': {'Earth': 255, 'Fire': 255, 'Ice': 255, 'Wind': 255}}, "
+             "1: {'comp': {'Earth': 0, 'Fire': 0, 'Ice': 0, 'Wind': 0}, "
+             "'limit': {'Earth': 255, 'Fire': 255, 'Ice': 255, 'Wind': 255}}},"
+             " 0: {-1: {'comp': {'Earth': 0, 'Fire': 0, 'Ice': 0, 'Wind': 0}, "
+             "'limit': {'Earth': 255, 'Fire': 255, 'Ice': 255, 'Wind': 255}}, "
+             "0: {'comp': {'Earth': 0, 'Fire': 0, 'Ice': 0, 'Wind': 0}, "
+             "'limit': {'Earth': 255, 'Fire': 255, 'Ice': 255, 'Wind': 255}}, "
+             "1: {'comp': {'Earth': 0, 'Fire': 0, 'Ice': 0, 'Wind': 0}, "
+             "'limit': {'Earth': 255, 'Fire': 255, 'Ice': 255, 'Wind': 255}}},"
+             " 1: {-1: {'comp': {'Earth': 0, 'Fire': 0, 'Ice': 0, 'Wind': 0}, "
+             "'limit': {'Earth': 255, 'Fire': 255, 'Ice': 255, 'Wind': 255}}, "
+             "0: {'comp': {'Earth': 0, 'Fire': 0, 'Ice': 0, 'Wind': 0}, "
+             "'limit': {'Earth': 255, 'Fire': 255, 'Ice': 255, 'Wind': 255}}}}"
              "")
         self.assertEqual(s, str(h))
 

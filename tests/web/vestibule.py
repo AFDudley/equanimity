@@ -118,4 +118,5 @@ class VestibuleTest(RPCTestBase):
         b = self.test_create_vestibule()
         r = self.proxy.list()
         self.assertNoError(r)
-        self.assertEqual(sorted([a, b]), sorted(r['result']['vestibules']))
+        self.assertEqual(sorted([a, b], key=lambda v: v['uid']),
+                         sorted(r['result']['vestibules'], key=lambda v: v['uid']))

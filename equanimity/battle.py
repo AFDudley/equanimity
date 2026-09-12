@@ -131,7 +131,7 @@ class Log(PersistentKwargs):
 
     def set_initial_locations(self):
         locs = {unit.uid: unit.location for unit in self.units}
-        self.init_locs = PersistentMapping(dict=locs)
+        self.init_locs = PersistentMapping(locs)
 
     def close(self, winner, condition):
         """Writes final timestamp, called when battle is over."""
@@ -142,7 +142,7 @@ class Log(PersistentKwargs):
     def get_owners(self):
         """Mapping of unit number to player/owner."""
         owners = {unit.uid: unit.owner.name for unit in self.units}
-        return PersistentMapping(dict=owners)
+        return PersistentMapping(owners)
 
     def last_message(self):
         none = ['There was no message.']
@@ -363,7 +363,7 @@ class Battle(Persistent):
     def hps(self):
         """Hit points by unit."""
         hps = {unit.uid: unit.hp for unit in self.units if unit.hp > 0}
-        return PersistentMapping(dict=hps)
+        return PersistentMapping(hps)
 
     def update_unit_info(self):
         """returns hps, Locs."""

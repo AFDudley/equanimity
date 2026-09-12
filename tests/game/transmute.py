@@ -53,7 +53,7 @@ class TransmuterTest(TestCase):
         expect_c = ['siloF == 1', 'siloI == 2', 'siloW == 2',
                     'siloF >= siloFE', 'siloI >= siloIE', 'siloW >= siloWE',
                     'needE == 1',
-                    'needE == (siloFE/2) + (siloIE/2) + (siloWE/4)']
+                    'needE == (siloFE//2) + (siloIE//2) + (siloWE//4)']
         c = [x.formula for x in c]
         self.assertEqual(sorted(c), sorted(expect_c))
 
@@ -68,7 +68,7 @@ class TransmuterTest(TestCase):
         expect_c = ['siloF == 1', 'siloI == 2', 'siloW == 2', 'siloE == 1',
                     'siloF >= siloFE', 'siloI >= siloIE', 'siloW >= siloWE',
                     'siloE >= siloEE', 'needE == 1',
-                    'needE == siloEE + (siloFE/2) + (siloIE/2) + (siloWE/4)']
+                    'needE == siloEE + (siloFE//2) + (siloIE//2) + (siloWE//4)']
         c = [x.formula for x in c]
         self.assertEqual(sorted(c), sorted(expect_c))
 

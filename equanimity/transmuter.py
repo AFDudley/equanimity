@@ -108,12 +108,12 @@ class Transmuter(object):
                 ele = 'silo' + n[0] + v[-1]
                 if ele in variables:
                     new_vars.append(ele)
-                    str_thing += ['({0}/2)'.format(ele)]
+                    str_thing += ['({0}//2)'.format(ele)]
             # opp elements
             opp = 'silo' + OPP[LETTERS[v[-1]]][0] + v[-1]
             if opp in variables:
                 new_vars.append(opp)
-                str_thing += ['({0}/4)'.format(opp)]
+                str_thing += ['({0}//4)'.format(opp)]
             # Create needN == need[N] constraint
             c = "%s == %s" % (v, need[LETTERS[v[-1]]])
             constraints.append(lc.fd.make_expression((v,), c))
