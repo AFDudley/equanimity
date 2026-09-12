@@ -145,6 +145,7 @@ class Player(Persistent, UserMixin):
 
     def __ne__(self, other):
         return not self.__eq__(other)
+    __hash__ = object.__hash__
 
     """ Flask-Login interface
         http://flask-login.readthedocs.org/en/latest/#your-user-class

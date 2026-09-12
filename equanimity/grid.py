@@ -35,6 +35,7 @@ class Tile(Stone):
 
     def __ne__(self, other):
         return (not self.__eq__(other))
+    __hash__ = object.__hash__
 
     def flush(self):
         if not self.occupied():
@@ -316,6 +317,7 @@ class Grid(Stone):
 
     def __ne__(self, other):
         return (not self.__eq__(other))
+    __hash__ = object.__hash__
 
     @classmethod
     def _triangulate(cls, n):

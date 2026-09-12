@@ -19,8 +19,9 @@ def api(f):
 
     @wraps(f)
     def wrapped(*args, **kwargs):
-        if request.json is not None:
-            g.api_data = request.json
+        json_data = request.get_json(silent=True)
+        if json_data is not None:
+            g.api_data = json_data
         else:
             try:
                 g.api_data = variabledecode.variable_decode(request.form)
@@ -103,7 +104,7 @@ def require_login(f):
     """
     @wraps(f)
     def wrapped(*args, **kwargs):
-        if not current_user.is_active():
+        if not current_user.is_active:
             abort(401)
         return f(*args, **kwargs)
     return wrapped

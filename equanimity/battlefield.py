@@ -344,7 +344,7 @@ class Battlefield(object):
                 dmg_lst.append([defdr, temp_dmg])
         elif weapon.type in self.ranged:
             # this is a placeholder until calc_ranged is written.
-            dmg_lst.append([defdr, self.dmg(atkr, defdr) / 4])
+            dmg_lst.append([defdr, self.dmg(atkr, defdr) // 4])
         else:  # attack is only hitting one unit.
             dmg_lst.append([defdr, self.dmg(atkr, defdr)])
 

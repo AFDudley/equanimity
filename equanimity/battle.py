@@ -407,7 +407,7 @@ class Battle(Persistent):
         when = self.log.get_last_terminating_action_time()
         # Compute how many timed out plies there should be
         diff = now() - when
-        missed_plies = diff.seconds / PLY_TIME.seconds
+        missed_plies = diff.seconds // PLY_TIME.seconds
         # Fill in 2 actions per missing ply
         for i in range(missed_plies):
             for j in range(2):
@@ -611,7 +611,7 @@ class ActionQueue(object):
             raise ValueError('Invalid action number {0}'.format(num))
         # action numbers are 1-indexed, set to 0
         num -= 1
-        ply = num / 2
+        ply = num // 2
         units = cls._get_unit_queue(battlefield)
         queue_pos = ply % len(units)
         return units[queue_pos]

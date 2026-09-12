@@ -67,7 +67,7 @@ class Weapon(Stone):
         for i in range(sid):  # generate pattern based on distance from origin
             if not (i % 2):
                 continue
-            half = i / 2
+            half = i // 2
             in_range = range(-half, half + 1)
             # rotate pattern based on direction
             for j in range(len(in_range)):
@@ -137,7 +137,7 @@ class Wand(Weapon):
         for i in range(sid):  # generate pattern based on distance from origin
             if not (i % 2):
                 continue
-            half = i / 2
+            half = i // 2
             in_range = range(-half, half + 1)
             # rotate pattern based on direction
             for j in range(len(in_range)):

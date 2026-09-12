@@ -379,6 +379,7 @@ class Stronghold(Persistent):
 
     def __ne__(self, other):
         return not self.__eq__(other)
+    __hash__ = object.__hash__
 
     """ Internal """
 
