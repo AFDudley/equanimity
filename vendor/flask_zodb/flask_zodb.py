@@ -72,6 +72,11 @@ class ZODB(UserDict):
             else:
                 transaction.abort()
             self.connection.close()
+            # Remove the closed connection from flask.g so a later access in the
+            # same app context opens a fresh one. The original stored this on the
+            # request-context top, which vanished when the context popped; flask.g
+            # persists, so a stale closed connection must be dropped explicitly.
+            flask.g.pop('zodb_connection', None)
 
     def create_db(self, app):
         """Create a ZODB connection pool from the `app` configuration."""
