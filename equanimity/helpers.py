@@ -65,7 +65,7 @@ class PersistentKwargs(Persistent):
     """ Allows initializing of Persistent with kwargs """
 
     def __init__(self, *args, **kwargs):
-        super(PersistentKwargs, self).__init__(*args, **kwargs)
+        super().__init__()
         for k, v in kwargs.items():
             setattr(self, k, v)
 
