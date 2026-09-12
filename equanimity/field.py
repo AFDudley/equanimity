@@ -202,7 +202,7 @@ class Field(Persistent):
         for u in squad:
             u.chosen_location = Hex.null
         available = set(self.grid.placement_coords())
-        positions = random.sample(available, len(squad))
+        positions = random.sample(list(available), len(squad))
         for unit, pos in zip(squad, positions):
             self.place_scient(unit, pos)
 
