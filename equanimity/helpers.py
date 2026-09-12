@@ -21,7 +21,7 @@ def validate_length(seq, **limits):
 
 
 def rand_string(len=8):
-    return ''.join(random.choice(string.letters) for i in range(len))
+    return ''.join(random.choice(string.ascii_letters) for i in range(len))
 
 
 def rand_element():

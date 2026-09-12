@@ -110,11 +110,6 @@ class FlaskTest(BaseTest):
         url = url_for(endpoint, **params)
         resp = meth(url, data=data, headers=headers,
                     follow_redirects=follow_redirects, **kwargs)
-        if self.xhr:
-            try:
-                resp.json = json.loads(resp.data)
-            except ValueError:
-                resp.json = None
         return resp
 
     def post(self, endpoint, follow_redirects=True, params=None, data=None,
