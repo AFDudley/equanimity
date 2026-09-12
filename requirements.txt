@@ -1,4 +1,9 @@
-ZODB3
+# Python 3 dependency set.
+# ZODB3 (py2 meta-package) is replaced by ZODB + ZEO on py3.
+# Three former dead deps are vendored in-tree under vendor/ (py3-ported): the two
+# `-e git://` forks (git:// was disabled by GitHub) plus Flask-ZODB (py2-only).
+ZODB
+ZEO
 #cython
 #https://github.com/surfly/gevent/archive/1.0rc2.tar.gz
 #pyramid_sockjs
@@ -7,11 +12,11 @@ flask
 flask-login
 flask-bcrypt
 flask-seasurf
-flask-ZODB
--e git://github.com/xsleonard/formencode.git@24bfafbb5e03afdbfd5f99afdae381e57e9d2984#egg=FormEncode-dev
+./vendor/flask_zodb
+./vendor/formencode
 bidict
 requests
--e git://github.com/xsleonard/flask-jsonrpc.git#egg=flask-JSONRPC
+./vendor/flask_jsonrpc
 uwsgi
 logilab-constraint
 frozendict
