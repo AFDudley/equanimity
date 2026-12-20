@@ -61,7 +61,10 @@ pub async fn handle_ws<A: BattleActorHandle>(
                             BattleCommand::SubmitAction { .. }
                             | BattleCommand::SyncSince { .. }
                             | BattleCommand::TickTimeout { .. } => {
-                                if let Err(reason) = validate_command_scope(&cmd, match_id, auth_ctx) {
+                                if let Err(reason) =
+                                    validate_command_scope(&state.actor, &cmd, match_id, auth_ctx)
+                                        .await
+                                {
                                     let refusal = invalid_command_envelope(reason);
                                     if !send_envelope(&mut socket, &refusal).await {
                                         break;

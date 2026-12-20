@@ -2,6 +2,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use equanimity_server::actor::SingleThreadBattleActor;
+use equanimity_server::agents::{AgentMode, AgentStatus, AgentSupervisor, HostedAgentSpec};
 use equanimity_server::auth::{AuthKind, AuthRegistry, RateLimiter};
 use equanimity_server::ffi::LeanFfiBridge;
 use equanimity_server::http::{build_router, AppState};
@@ -25,11 +26,30 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Ok(token) = std::env::var("EQUANIMITY_DEV_TOKEN") {
         let _ = auth_reg.register(token, 1, AuthKind::Human);
     }
+    if let Ok(token) = std::env::var("EQUANIMITY_DEV_P2_TOKEN") {
+        let _ = auth_reg.register(token, 2, AuthKind::Human);
+    }
+
+    if std::env::var("EQUANIMITY_DEV_BOT").ok().as_deref() == Some("1") {
+        let supervisor = AgentSupervisor::new(actor.clone());
+        let _ = supervisor.register_agent(HostedAgentSpec {
+            agent_id: 2,
+            owner_player_id: 2,
+            name: "defender-bot".to_string(),
+            mode: AgentMode::Hosted {
+                stone_fee_per_day: 0,
+            },
+            status: AgentStatus::Stopped,
+        });
+        let _ = supervisor.start_agent(2);
+        let _listener = supervisor.spawn_listener();
+        tracing::info!("hosted defender bot active for player 2");
+    }
 
     let state = AppState {
         actor,
         auth: Arc::new(auth_reg),
-        rate_limiter: Arc::new(RateLimiter::new(20)),
+        rate_limiter: Arc::new(RateLimiter::new(120)),
     };
 
     let router = build_router(state);

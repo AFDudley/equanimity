@@ -41,6 +41,7 @@ function boot(): void {
   const hud = new DomBattleHud(hudHost);
 
   let selectedUnitId: number | null = null;
+  let lastSnapshotSeq: number | null = null;
   let pendingAction: PlyAction | null = null;
 
   const refreshHud = (): void => {
@@ -49,7 +50,7 @@ function boot(): void {
 
   const submitPlyAction = (action: PlyAction): void => {
     const snap = net.getState().snapshot;
-    const actorId = selectedUnitId ?? snap?.actionQueue[0] ?? 1;
+    const actorId = snap?.actionQueue[0] ?? selectedUnitId ?? 1;
     net.sendCommand({
       tag: "submitAction",
       matchId,
@@ -63,7 +64,11 @@ function boot(): void {
   net.subscribe((state) => {
     if (state.snapshot !== null) {
       hexSurface.renderSnapshot(state.snapshot);
-      if (selectedUnitId === null && state.snapshot.actionQueue.length > 0) {
+      if (
+        state.snapshot.seq !== lastSnapshotSeq &&
+        state.snapshot.actionQueue.length > 0
+      ) {
+        lastSnapshotSeq = state.snapshot.seq;
         selectedUnitId = state.snapshot.actionQueue[0] ?? null;
       }
     }

@@ -40,8 +40,9 @@ struct HealthResponse {
 }
 
 /// Validates that a decoded command targets the route `match_id` and, for player actions,
-/// cannot impersonate another authenticated player.
-pub(crate) fn validate_command_scope(
+/// cannot control a unit owned by another player.
+pub(crate) async fn validate_command_scope<A: BattleActorHandle>(
+    actor_handle: &A,
     cmd: &BattleCommand,
     route_match_id: u64,
     auth_ctx: AuthContext,
@@ -55,13 +56,25 @@ pub(crate) fn validate_command_scope(
                     "command matchId {match_id} does not match route {route_match_id}"
                 ));
             }
-            if *actor != auth_ctx.player_id {
-                return Err(format!(
+            if let Some(snapshot) = actor_handle.latest_snapshot(route_match_id).await {
+                match snapshot.units.iter().find(|u| u.id == *actor) {
+                    Some(unit) if unit.owner == auth_ctx.player_id => Ok(()),
+                    Some(unit) => Err(format!(
+                        "unit {actor} is owned by player {}, not authenticated player {}",
+                        unit.owner, auth_ctx.player_id
+                    )),
+                    None => Err(format!(
+                        "unit {actor} does not exist in match {route_match_id}"
+                    )),
+                }
+            } else if *actor != auth_ctx.player_id {
+                Err(format!(
                     "command actor {actor} does not match authenticated player {}",
                     auth_ctx.player_id
-                ));
+                ))
+            } else {
+                Ok(())
             }
-            Ok(())
         }
         BattleCommand::TickTimeout { match_id, .. }
         | BattleCommand::SyncSince { match_id, .. } => {
@@ -123,7 +136,7 @@ async fn command_handler<A: BattleActorHandle>(
             .into_response()
     })?;
 
-    if let Err(reason) = validate_command_scope(&cmd, match_id, auth_ctx) {
+    if let Err(reason) = validate_command_scope(&state.actor, &cmd, match_id, auth_ctx).await {
         return Err((StatusCode::FORBIDDEN, Json(json!({ "error": reason }))).into_response());
     }
 
@@ -175,7 +188,8 @@ mod tests {
     use super::*;
     use crate::auth::AuthKind;
     use crate::generated::equanimity_wire::{
-        verify_schema_hash, BattleOutcomeDto, Element, PlyAction, PlyPhaseDto, WireRefusal,
+        verify_schema_hash, BattleOutcomeDto, BattleSide, BattleUnitKind, BattleUnitView,
+        Direction, Element, HexDto, PlyAction, PlyPhaseDto, StoneDto, WireRefusal,
     };
     use std::collections::HashMap;
     use std::sync::Mutex;
@@ -229,7 +243,25 @@ mod tests {
                         pass_streak: 0,
                         stall_turns: 0,
                         action_queue: vec![1],
-                        units: vec![],
+                        units: vec![BattleUnitView {
+                            id: 1,
+                            owner: 1,
+                            side: BattleSide::Attacker,
+                            kind: BattleUnitKind::Scient,
+                            primary: Element::Earth,
+                            comp: StoneDto {
+                                earth: 40,
+                                fire: 0,
+                                wind: 0,
+                                ice: 0,
+                            },
+                            hp: 100,
+                            max_hp: 100,
+                            weight: 40,
+                            pos: HexDto { x: 0, y: 0, z: 0 },
+                            facing: Direction::North,
+                            squad_slot: 0,
+                        }],
                         tiles: vec![],
                     };
                     if let Ok(mut map) = self.snapshots.lock() {
