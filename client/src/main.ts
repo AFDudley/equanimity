@@ -1,60 +1,8 @@
-import type { BattleSnapshotView, HexDto, PlyAction } from "./generated/equanimity_wire";
-import { hexDistance, hexKey } from "./hex/geometry";
+import type { BattleSnapshotView, PlyAction } from "./generated/equanimity_wire";
 import { PixiHexSurface } from "./hex/renderer";
 import { PixiJuiceDispatcher } from "./juice/effects";
 import { EquanimityNetClient } from "./net/client";
 import { DomBattleHud } from "./ui/hud";
-
-const MOVE_RANGE = 4;
-
-function computeHighlights(
-  snapshot: BattleSnapshotView | null,
-  selectedUnitId: number | null,
-): { readonly move: readonly HexDto[]; readonly attack: readonly HexDto[] } {
-  if (snapshot === null || snapshot.outcome !== "inProgress") {
-    return { move: [], attack: [] };
-  }
-  const activeId = snapshot.actionQueue[0] ?? null;
-  const focusId = selectedUnitId ?? activeId;
-  if (focusId === null) {
-    return { move: [], attack: [] };
-  }
-  const unit = snapshot.units.find((u) => u.id === focusId);
-  if (unit === undefined || unit.id !== activeId) {
-    return { move: [], attack: [] };
-  }
-
-  const occupied = new Set<string>(snapshot.units.map((u) => hexKey(u.pos)));
-  const alreadyMoved =
-    snapshot.phase.tag === "secondAction" &&
-    snapshot.phase.unitId === unit.id &&
-    snapshot.phase.firstKind === "moved";
-  const alreadyTargeted =
-    snapshot.phase.tag === "secondAction" &&
-    snapshot.phase.unitId === unit.id &&
-    snapshot.phase.firstKind === "targeted";
-
-  const move: HexDto[] = [];
-  if (!alreadyMoved) {
-    for (const tile of snapshot.tiles) {
-      const d = hexDistance(unit.pos, tile.pos);
-      if (d >= 1 && d <= MOVE_RANGE && !occupied.has(hexKey(tile.pos))) {
-        move.push(tile.pos);
-      }
-    }
-  }
-
-  const attack: HexDto[] = [];
-  if (!alreadyTargeted) {
-    for (const other of snapshot.units) {
-      if (other.side !== unit.side) {
-        attack.push(other.pos);
-      }
-    }
-  }
-
-  return { move, attack };
-}
 
 function boot(): void {
   const root = document.getElementById("app");
@@ -84,6 +32,7 @@ function boot(): void {
   const rawMatchId = Number(params.get("matchId") ?? "1");
   const matchId = Number.isInteger(rawMatchId) && rawMatchId > 0 ? rawMatchId : 1;
   const authToken = params.get("token") ?? undefined;
+  const localPlayerId = authToken === "p2" ? 2 : 1;
   const wsProto = window.location.protocol === "https:" ? "wss:" : "ws:";
   const wsUrl = params.get("ws") ?? `${wsProto}//${window.location.host}/ws/matches/${matchId}`;
 
@@ -97,9 +46,26 @@ function boot(): void {
   let pendingAction: PlyAction | null = null;
 
   const refreshHighlights = (): void => {
-    const hl = computeHighlights(net.getState().snapshot, selectedUnitId);
-    hexSurface.setHighlightedHexes(hl.move, "move");
-    hexSurface.setHighlightedHexes(hl.attack, "attack");
+    const snap = net.getState().snapshot;
+    if (snap === null || snap.outcome !== "inProgress") {
+      hexSurface.setHighlightedHexes([], "move");
+      hexSurface.setHighlightedHexes([], "attack");
+      return;
+    }
+    const activeId = snap.actionQueue[0] ?? null;
+    const activeUnit = activeId === null ? undefined : snap.units.find((u) => u.id === activeId);
+    const isLocalTurn =
+      activeUnit !== undefined &&
+      activeUnit.owner === localPlayerId &&
+      (selectedUnitId === null || selectedUnitId === activeId);
+    if (!isLocalTurn) {
+      hexSurface.setHighlightedHexes([], "move");
+      hexSurface.setHighlightedHexes([], "attack");
+      return;
+    }
+    // Authoritative legal moves and weapon targets computed directly by the Lean kernel.
+    hexSurface.setHighlightedHexes(snap.legalMoves, "move");
+    hexSurface.setHighlightedHexes(snap.legalTargets, "attack");
   };
 
   const refreshHud = (): void => {

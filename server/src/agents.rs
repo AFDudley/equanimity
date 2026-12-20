@@ -6,8 +6,8 @@ use tokio::task::JoinHandle;
 
 use crate::auth::{AuthContext, AuthKind, AuthRegistry};
 use crate::generated::equanimity_wire::{
-    BattleCommand, BattleOutcomeDto, BattleSnapshotView, HexDto, PlyAction, PlyPhaseDto,
-    ServerEnvelope,
+    BattleCommand, BattleOutcomeDto, BattleSnapshotView, Direction, HexDto, PlyAction,
+    PlyPhaseDto, ServerEnvelope, WeaponKind,
 };
 use crate::traits::BattleActorHandle;
 
@@ -109,6 +109,20 @@ impl AgentPolicy for DefaultDefensivePolicy {
             .filter(|u| u.id != actor.id && u.hp > 0 && u.side != actor.side)
             .min_by_key(|u| (hex_distance(&actor.pos, &u.pos), u.id));
 
+        // Prefer a Lean-validated attack target when available.
+        if let Some(target) = snapshot.legal_targets.first().cloned() {
+            if actor.weapon == WeaponKind::Bow {
+                if let Some(dir) = direction_toward(&actor.pos, &target) {
+                    return Some(PlyAction::TargetBow {
+                        dir,
+                        targets: vec![target],
+                    });
+                }
+            } else {
+                return Some(PlyAction::TargetSingle { target });
+            }
+        }
+
         let Some(enemy) = nearest_enemy else {
             return Some(PlyAction::Pass);
         };
@@ -116,6 +130,29 @@ impl AgentPolicy for DefaultDefensivePolicy {
         let current_dist = hex_distance(&actor.pos, &enemy.pos);
         if current_dist <= 1 {
             return Some(PlyAction::Pass);
+        }
+
+        // Cannot move twice in the same ply.
+        if matches!(
+            &snapshot.phase,
+            PlyPhaseDto::SecondAction { unit_id, first_kind }
+                if *unit_id == actor.id && first_kind == "moved"
+        ) {
+            return Some(PlyAction::Pass);
+        }
+
+        // If Lean provided authoritative legal moves, pick the move closest to the nearest enemy.
+        if !snapshot.legal_moves.is_empty() {
+            let best_move = snapshot
+                .legal_moves
+                .iter()
+                .cloned()
+                .filter(|pos| hex_distance(pos, &enemy.pos) < current_dist)
+                .min_by_key(|pos| (hex_distance(pos, &enemy.pos), pos.x, pos.y, pos.z));
+            return match best_move {
+                Some(dest) => Some(PlyAction::Move { dest }),
+                None => Some(PlyAction::Pass),
+            };
         }
 
         let restrict_to_tiles = !snapshot.tiles.is_empty();
@@ -163,6 +200,27 @@ fn hex_distance(a: &HexDto, b: &HexDto) -> i32 {
     (dx + dy + dz) / 2
 }
 
+fn direction_toward(src: &HexDto, dst: &HexDto) -> Option<Direction> {
+    let dx = i32::from(dst.x) - i32::from(src.x);
+    let dy = i32::from(dst.y) - i32::from(src.y);
+    let dz = i32::from(dst.z) - i32::from(src.z);
+    if dz < 0 && dx >= 0 && dy > 0 {
+        Some(Direction::North)
+    } else if dx > 0 && dy <= 0 && dz < 0 {
+        Some(Direction::Northeast)
+    } else if dy < 0 && dx > 0 && dz >= 0 {
+        Some(Direction::Southeast)
+    } else if dz > 0 && dx <= 0 && dy < 0 {
+        Some(Direction::South)
+    } else if dx < 0 && dy >= 0 && dz > 0 {
+        Some(Direction::Southwest)
+    } else if dy > 0 && dx < 0 && dz <= 0 {
+        Some(Direction::Northwest)
+    } else {
+        None
+    }
+}
+
 fn active_unit_id(snapshot: &BattleSnapshotView) -> Option<u64> {
     if snapshot.outcome != BattleOutcomeDto::InProgress {
         return None;
@@ -182,6 +240,7 @@ struct AgentRecord {
 struct SupervisorState {
     agents: HashMap<u64, AgentRecord>,
     watched_matches: HashSet<u64>,
+    watch_all: bool,
 }
 
 /// Unified supervisor for both hosted and Bring-Your-Own-Hardware (BYOH) agents.
@@ -334,10 +393,17 @@ impl<A: BattleActorHandle> AgentSupervisor<A> {
         Ok(())
     }
 
+    /// Enables watching all matches broadcast by the battle actor.
+    pub fn watch_all_matches(&self) -> Result<(), AgentError> {
+        let mut guard = self.state.lock().map_err(|_| AgentError::StatePoisoned)?;
+        guard.watch_all = true;
+        Ok(())
+    }
+
     fn is_watching_match(&self, match_id: u64) -> bool {
         self.state
             .lock()
-            .map(|guard| guard.watched_matches.contains(&match_id))
+            .map(|guard| guard.watch_all || guard.watched_matches.contains(&match_id))
             .unwrap_or(false)
     }
 
@@ -481,7 +547,7 @@ mod tests {
     use super::*;
     use crate::generated::equanimity_wire::{
         BattleSide, BattleUnitKind, BattleUnitView, Direction, Element, StoneDto, TileView,
-        SCHEMA_HASH,
+        WeaponKind, SCHEMA_HASH,
     };
 
     #[derive(Clone)]
@@ -553,6 +619,7 @@ mod tests {
             owner,
             side,
             kind: BattleUnitKind::Scient,
+            weapon: WeaponKind::Sword,
             primary: Element::Fire,
             comp: zero_stone(),
             hp: 100,
@@ -590,6 +657,8 @@ mod tests {
                     comp: zero_stone(),
                 },
             ],
+            legal_moves: vec![],
+            legal_targets: vec![],
         }
     }
 

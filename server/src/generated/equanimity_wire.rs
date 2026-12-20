@@ -2,7 +2,7 @@
 use serde::{Deserialize, Serialize};
 
 pub const PROTOCOL_VERSION: &str = "1.0.0";
-pub const SCHEMA_HASH: &str = "8e0e4a881238aac6a4591f696ad212e57723b9c02a64d2d23691dc6adb968269";
+pub const SCHEMA_HASH: &str = "64fb4661a8835ce22568e8d255fcba60ae515991a1711c440970fae9dd83d599";
 
 pub fn verify_schema_hash(actual: &str) -> bool {
     actual == SCHEMA_HASH
@@ -98,6 +98,8 @@ pub struct BattleUnitView {
     pub side: BattleSide,
     #[serde(rename = "kind")]
     pub kind: BattleUnitKind,
+    #[serde(rename = "weapon")]
+    pub weapon: WeaponKind,
     #[serde(rename = "primary")]
     pub primary: Element,
     #[serde(rename = "comp")]
@@ -240,6 +242,10 @@ pub struct BattleSnapshotView {
     pub units: Vec<BattleUnitView>,
     #[serde(rename = "tiles")]
     pub tiles: Vec<TileView>,
+    #[serde(rename = "legalMoves")]
+    pub legal_moves: Vec<HexDto>,
+    #[serde(rename = "legalTargets")]
+    pub legal_targets: Vec<HexDto>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

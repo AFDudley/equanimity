@@ -1260,7 +1260,8 @@ export class DomBattleHud implements BattleHudSurface {
 
           const kindTag = document.createElement("span");
           kindTag.className = "eq-hud-queue-kind";
-          kindTag.textContent = formatUnitKindShort(unit.kind);
+          kindTag.textContent =
+            unit.kind === "scient" ? unit.weapon.toUpperCase() : formatUnitKindShort(unit.kind);
           chip.appendChild(kindTag);
         }
 

@@ -42,8 +42,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             status: AgentStatus::Stopped,
         });
         let _ = supervisor.start_agent(2);
+        let _ = supervisor.watch_all_matches();
         let _listener = supervisor.spawn_listener();
-        tracing::info!("hosted defender bot active for player 2");
+        tracing::info!("hosted defender bot active for player 2 (watching all matches)");
     }
 
     let state = AppState {

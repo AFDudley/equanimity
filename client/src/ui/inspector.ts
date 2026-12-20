@@ -1,4 +1,4 @@
-import type { BattleUnitView, Element } from "../generated/equanimity_wire";
+import type { BattleUnitView, Element, WeaponKind } from "../generated/equanimity_wire";
 import {
   EFWI_ELEMENTS,
   ELEMENT_VISUALS,
@@ -9,6 +9,13 @@ import {
   formatStoneBars,
   formatUnitKindLabel,
 } from "./preview";
+
+const WEAPON_LABELS: Readonly<Record<WeaponKind, string>> = {
+  sword: "Sword · Melee (1)",
+  glove: "Glove · DoT (1)",
+  wand: "Wand · Line (5–8)",
+  bow: "Bow · Volley (5–8)",
+};
 
 interface ElementBarRefs {
   readonly fill: HTMLDivElement;
@@ -39,6 +46,7 @@ export class UnitInspectorPanel {
   private readonly hpFillEl: HTMLDivElement;
 
   private readonly weightValEl: HTMLSpanElement;
+  private readonly weaponValEl: HTMLSpanElement;
   private readonly slotValEl: HTMLSpanElement;
   private readonly facingValEl: HTMLSpanElement;
   private readonly posValEl: HTMLSpanElement;
@@ -181,6 +189,7 @@ export class UnitInspectorPanel {
     const statsGrid = document.createElement("dl");
     statsGrid.className = "eq-hud-stats-grid";
 
+    this.weaponValEl = this.appendStatCell(statsGrid, "Weapon");
     this.weightValEl = this.appendStatCell(statsGrid, "Weight");
     this.slotValEl = this.appendStatCell(statsGrid, "Squad Slot");
     this.facingValEl = this.appendStatCell(statsGrid, "Facing");
@@ -295,7 +304,7 @@ export class UnitInspectorPanel {
     const sideLabel = formatSideLabel(unit.side);
     const primaryVisual = ELEMENT_VISUALS[unit.primary];
 
-    this.summaryEl.textContent = `#${unit.id} · ${kindLabel} · ${unit.hp}/${unit.maxHp}`;
+    this.summaryEl.textContent = `#${unit.id} · ${WEAPON_LABELS[unit.weapon]} · ${unit.hp}/${unit.maxHp}`;
     this.emptyEl.hidden = true;
     this.contentEl.hidden = false;
 
@@ -321,6 +330,7 @@ export class UnitInspectorPanel {
     this.hpFillEl.style.width = `${hpPct}%`;
     this.hpFillEl.dataset["health"] = hpPct <= 25 ? "critical" : hpPct <= 55 ? "warn" : "ok";
 
+    this.weaponValEl.textContent = WEAPON_LABELS[unit.weapon];
     this.weightValEl.textContent = String(unit.weight);
     this.slotValEl.textContent = `#${unit.squadSlot}`;
     this.facingValEl.textContent = formatDirectionLabel(unit.facing);

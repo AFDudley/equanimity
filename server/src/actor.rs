@@ -495,6 +495,8 @@ mod tests {
             action_queue: vec![1, 2],
             units: Vec::new(),
             tiles: Vec::new(),
+            legal_moves: Vec::new(),
+            legal_targets: Vec::new(),
         }
     }
 

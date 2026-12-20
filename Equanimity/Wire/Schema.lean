@@ -149,6 +149,7 @@ def btProtocol : WireProtocol :=
               , fld "owner"     (primRef .u64)
               , fld "side"      (namedRef "BattleSide")
               , fld "kind"      (namedRef "BattleUnitKind")
+              , fld "weapon"    (namedRef "WeaponKind")
               , fld "primary"   (namedRef "Element")
               , fld "comp"      (namedRef "StoneDto")
               , fld "hp"        (primRef .u32)
@@ -209,7 +210,9 @@ def btProtocol : WireProtocol :=
               , fld "stallTurns"   (primRef .u8)
               , fld "actionQueue"  (listRef (primRef .u64))
               , fld "units"        (listRef (namedRef "BattleUnitView"))
-              , fld "tiles"        (listRef (namedRef "TileView")) ]
+              , fld "tiles"        (listRef (namedRef "TileView"))
+              , fld "legalMoves"   (listRef (namedRef "HexDto"))
+              , fld "legalTargets" (listRef (namedRef "HexDto")) ]
           , sumDef "WireRefusal"
               { head :=
                   varDef "schemaMismatch"
@@ -280,6 +283,7 @@ structure BattleUnitView where
   owner     : PlayerId
   side      : BattleSide
   kind      : BattleUnitKind
+  weapon    : WeaponKind
   primary   : Element
   comp      : StoneDto
   hp        : StatVal
@@ -342,6 +346,8 @@ structure BattleSnapshotView where
   actionQueue  : List UnitId
   units        : List BattleUnitView
   tiles        : List TileView
+  legalMoves   : List HexDto
+  legalTargets : List HexDto
   deriving Repr, BEq, DecidableEq
 
 /-- Concept: Every WireRefusal is a closed protocol or rule refusal returned by the engine. -/

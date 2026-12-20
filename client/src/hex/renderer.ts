@@ -510,7 +510,22 @@ export class PixiHexSurface implements BattleHexSurface {
     const inMove = this.highlights.move.has(key);
 
     if (inAttack || inSextant) {
-      const action: PlyAction = { tag: "targetSingle", target: hex };
+      const activeId = this.snapshot?.actionQueue[0] ?? null;
+      const activeUnit = activeId === null ? undefined : this.unitById.get(activeId);
+      let action: PlyAction = { tag: "targetSingle", target: hex };
+      if (activeUnit !== undefined && activeUnit.weapon === "bow") {
+        const dx = hex.x - activeUnit.pos.x;
+        const dy = hex.y - activeUnit.pos.y;
+        const dz = hex.z - activeUnit.pos.z;
+        const dir =
+          dz < 0 && dx >= 0 && dy > 0 ? "north"
+          : dx > 0 && dy <= 0 && dz < 0 ? "northeast"
+          : dy < 0 && dx > 0 && dz >= 0 ? "southeast"
+          : dz > 0 && dx <= 0 && dy < 0 ? "south"
+          : dx < 0 && dy >= 0 && dz > 0 ? "southwest"
+          : "northwest";
+        action = { tag: "targetBow", dir, targets: [hex] };
+      }
       this.pendingPreview = { hexKey: key, hex, action };
       this.emit({ tag: "previewAction", action });
       this.redrawOverlay();

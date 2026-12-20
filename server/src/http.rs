@@ -189,7 +189,7 @@ mod tests {
     use crate::auth::AuthKind;
     use crate::generated::equanimity_wire::{
         verify_schema_hash, BattleOutcomeDto, BattleSide, BattleUnitKind, BattleUnitView,
-        Direction, Element, HexDto, PlyAction, PlyPhaseDto, StoneDto, WireRefusal,
+        Direction, Element, HexDto, PlyAction, PlyPhaseDto, StoneDto, WeaponKind, WireRefusal,
     };
     use std::collections::HashMap;
     use std::sync::Mutex;
@@ -248,6 +248,7 @@ mod tests {
                             owner: 1,
                             side: BattleSide::Attacker,
                             kind: BattleUnitKind::Scient,
+                            weapon: WeaponKind::Sword,
                             primary: Element::Earth,
                             comp: StoneDto {
                                 earth: 40,
@@ -263,6 +264,8 @@ mod tests {
                             squad_slot: 0,
                         }],
                         tiles: vec![],
+                        legal_moves: vec![],
+                        legal_targets: vec![],
                     };
                     if let Ok(mut map) = self.snapshots.lock() {
                         map.insert(match_id, view.clone());

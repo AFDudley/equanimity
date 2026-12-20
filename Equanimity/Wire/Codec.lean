@@ -579,6 +579,7 @@ def encodeBattleUnitView (u : BattleUnitView) : CborVal :=
     , (key "maxHp",     encodeStatVal u.maxHp)
     , (key "owner",     encodePlayerId u.owner)
     , (key "facing",    encodeDirection u.facing)
+    , (key "weapon",    encodeWeaponKind u.weapon)
     , (key "weight",    encodeWeightVal u.weight)
     , (key "primary",   encodeElement u.primary)
     , (key "squadSlot", encodeSquadSlot u.squadSlot) ]
@@ -595,10 +596,11 @@ def decodeBattleUnitView (v : CborVal) : Except WireCodecError BattleUnitView :=
   let (vMaxHp, r7)      ← popField (ne "BattleUnitView") "maxHp" r6
   let (vOwner, r8)      ← popField (ne "BattleUnitView") "owner" r7
   let (vFacing, r9)     ← popField (ne "BattleUnitView") "facing" r8
-  let (vWeight, r10)    ← popField (ne "BattleUnitView") "weight" r9
-  let (vPrimary, r11)   ← popField (ne "BattleUnitView") "primary" r10
-  let (vSquadSlot, r12) ← popField (ne "BattleUnitView") "squadSlot" r11
-  let () ← expectEnd (ne "BattleUnitView") r12
+  let (vWeapon, r10)    ← popField (ne "BattleUnitView") "weapon" r9
+  let (vWeight, r11)    ← popField (ne "BattleUnitView") "weight" r10
+  let (vPrimary, r12)   ← popField (ne "BattleUnitView") "primary" r11
+  let (vSquadSlot, r13) ← popField (ne "BattleUnitView") "squadSlot" r12
+  let () ← expectEnd (ne "BattleUnitView") r13
   let hp        ← decodeStatVal (ne "BattleUnitView.hp") vHp
   let id        ← decodeUnitId (ne "BattleUnitView.id") vId
   let pos       ← decodeHexDto vPos
@@ -608,6 +610,7 @@ def decodeBattleUnitView (v : CborVal) : Except WireCodecError BattleUnitView :=
   let maxHp     ← decodeStatVal (ne "BattleUnitView.maxHp") vMaxHp
   let owner     ← decodePlayerId (ne "BattleUnitView.owner") vOwner
   let facing    ← decodeDirection vFacing
+  let weapon    ← decodeWeaponKind vWeapon
   let weight    ← decodeWeightVal (ne "BattleUnitView.weight") vWeight
   let primary   ← decodeElement vPrimary
   let squadSlot ← decodeSquadSlot (ne "BattleUnitView.squadSlot") vSquadSlot
@@ -615,6 +618,7 @@ def decodeBattleUnitView (v : CborVal) : Except WireCodecError BattleUnitView :=
         owner := owner
         side := side
         kind := kind
+        weapon := weapon
         primary := primary
         comp := comp
         hp := hp
@@ -853,38 +857,44 @@ def encodeBattleSnapshotView (s : BattleSnapshotView) : CborVal :=
     , (key "units",        encodeList encodeBattleUnitView s.units)
     , (key "matchId",      encodeFieldId s.matchId)
     , (key "outcome",      encodeBattleOutcomeDto s.outcome)
+    , (key "legalMoves",   encodeList encodeHexDto s.legalMoves)
     , (key "passStreak",   encodePassStreak s.passStreak)
     , (key "schemaHash",   encodeSchemaHash s.schemaHash)
     , (key "stallTurns",   encodeStallTurns s.stallTurns)
     , (key "actionQueue",  encodeList encodeUnitId s.actionQueue)
-    , (key "fieldPrimary", encodeElement s.fieldPrimary) ]
+    , (key "fieldPrimary", encodeElement s.fieldPrimary)
+    , (key "legalTargets", encodeList encodeHexDto s.legalTargets) ]
 
 /-- Decode `BattleSnapshotView` from a canonical CBOR map sorted by `Cbor.keyLt`. -/
 def decodeBattleSnapshotView (v : CborVal) : Except WireCodecError BattleSnapshotView := do
   let r0 ← asMapEntries (ne "BattleSnapshotView") v
-  let (vSeq, r1)     ← popField (ne "BattleSnapshotView") "seq" r0
-  let (vPhase, r2)   ← popField (ne "BattleSnapshotView") "phase" r1
-  let (vTiles, r3)   ← popField (ne "BattleSnapshotView") "tiles" r2
-  let (vUnits, r4)   ← popField (ne "BattleSnapshotView") "units" r3
-  let (vMatch, r5)   ← popField (ne "BattleSnapshotView") "matchId" r4
-  let (vOutcome, r6) ← popField (ne "BattleSnapshotView") "outcome" r5
-  let (vPass, r7)    ← popField (ne "BattleSnapshotView") "passStreak" r6
-  let (vHash, r8)    ← popField (ne "BattleSnapshotView") "schemaHash" r7
-  let (vStall, r9)   ← popField (ne "BattleSnapshotView") "stallTurns" r8
-  let (vQueue, r10)  ← popField (ne "BattleSnapshotView") "actionQueue" r9
-  let (vPrimary, r11) ← popField (ne "BattleSnapshotView") "fieldPrimary" r10
-  let () ← expectEnd (ne "BattleSnapshotView") r11
+  let (vSeq, r1)      ← popField (ne "BattleSnapshotView") "seq" r0
+  let (vPhase, r2)    ← popField (ne "BattleSnapshotView") "phase" r1
+  let (vTiles, r3)    ← popField (ne "BattleSnapshotView") "tiles" r2
+  let (vUnits, r4)    ← popField (ne "BattleSnapshotView") "units" r3
+  let (vMatch, r5)    ← popField (ne "BattleSnapshotView") "matchId" r4
+  let (vOutcome, r6)  ← popField (ne "BattleSnapshotView") "outcome" r5
+  let (vMoves, r7)    ← popField (ne "BattleSnapshotView") "legalMoves" r6
+  let (vPass, r8)     ← popField (ne "BattleSnapshotView") "passStreak" r7
+  let (vHash, r9)     ← popField (ne "BattleSnapshotView") "schemaHash" r8
+  let (vStall, r10)   ← popField (ne "BattleSnapshotView") "stallTurns" r9
+  let (vQueue, r11)   ← popField (ne "BattleSnapshotView") "actionQueue" r10
+  let (vPrimary, r12) ← popField (ne "BattleSnapshotView") "fieldPrimary" r11
+  let (vTargets, r13) ← popField (ne "BattleSnapshotView") "legalTargets" r12
+  let () ← expectEnd (ne "BattleSnapshotView") r13
   let seq          ← decodeActionCount (ne "BattleSnapshotView.seq") vSeq
   let phase        ← decodePlyPhaseDto vPhase
   let tiles        ← decodeList (ne "BattleSnapshotView.tiles") decodeTileView vTiles
   let units        ← decodeList (ne "BattleSnapshotView.units") decodeBattleUnitView vUnits
   let matchId      ← decodeFieldId (ne "BattleSnapshotView.matchId") vMatch
   let outcome      ← decodeBattleOutcomeDto vOutcome
+  let legalMoves   ← decodeList (ne "BattleSnapshotView.legalMoves") decodeHexDto vMoves
   let passStreak   ← decodePassStreak (ne "BattleSnapshotView.passStreak") vPass
   let schemaHash   ← decodeSchemaHash (ne "BattleSnapshotView.schemaHash") vHash
   let stallTurns   ← decodeStallTurns (ne "BattleSnapshotView.stallTurns") vStall
   let actionQueue  ← decodeList (ne "BattleSnapshotView.actionQueue") (decodeUnitId (ne "BattleSnapshotView.actionQueue[]")) vQueue
   let fieldPrimary ← decodeElement vPrimary
+  let legalTargets ← decodeList (ne "BattleSnapshotView.legalTargets") decodeHexDto vTargets
   .ok { matchId := matchId
         seq := seq
         schemaHash := schemaHash
@@ -895,7 +905,9 @@ def decodeBattleSnapshotView (v : CborVal) : Except WireCodecError BattleSnapsho
         stallTurns := stallTurns
         actionQueue := actionQueue
         units := units
-        tiles := tiles }
+        tiles := tiles
+        legalMoves := legalMoves
+        legalTargets := legalTargets }
 
 /-! ### `WireRefusal` -/
 
@@ -1075,6 +1087,8 @@ def battleSnapshotWithinCborBounds (s : BattleSnapshotView) : Bool :=
     && decide (s.tiles.length < maxCborUint64)
     && decide (s.units.length < maxCborUint64)
     && decide (s.actionQueue.length < maxCborUint64)
+    && decide (s.legalMoves.length < maxCborUint64)
+    && decide (s.legalTargets.length < maxCborUint64)
 
 /-- Check that every unbounded list and text field in a `ServerEnvelope` fits in RFC 8949 headers. -/
 def serverEnvelopeWithinCborBounds : ServerEnvelope → Bool
@@ -1134,8 +1148,8 @@ private theorem encodeBattleUnitView_isCanonical (u : BattleUnitView) :
   simp only [encodeBattleUnitView, CborVal.isCanonical, entriesCanonical, checkMapOrder,
     List.length_cons, List.length_nil, encodeStatVal, encodeUnitId, encodeHexDto_isCanonical,
     encodeStoneDto_isCanonical, encodeBattleUnitKind_isCanonical, encodeBattleSide_isCanonical,
-    encodePlayerId, encodeDirection_isCanonical, encodeWeightVal, encodeElement_isCanonical,
-    encodeSquadSlot, key, NonEmptyText.ofLiteral, Bool.and_true]
+    encodePlayerId, encodeDirection_isCanonical, encodeWeaponKind_isCanonical, encodeWeightVal,
+    encodeElement_isCanonical, encodeSquadSlot, key, NonEmptyText.ofLiteral, Bool.and_true]
   rfl
 
 private theorem encodePlyAction_isCanonical (a : PlyAction)
@@ -1215,19 +1229,23 @@ private theorem encodeBattleSnapshotView_isCanonical (s : BattleSnapshotView)
     (hb : battleSnapshotWithinCborBounds s = true) :
     (encodeBattleSnapshotView s).isCanonical = true := by
   simp only [battleSnapshotWithinCborBounds, Bool.and_eq_true] at hb
-  rcases hb with ⟨⟨⟨hphase, htiles⟩, hunits⟩, hqueue⟩
+  rcases hb with ⟨⟨⟨⟨⟨hphase, htiles⟩, hunits⟩, hqueue⟩, hmoves⟩, htargets⟩
   have hTilesCan : itemsCanonical (s.tiles.map encodeTileView) = true :=
     itemsCanonical_map encodeTileView s.tiles (fun t _ => encodeTileView_isCanonical t)
   have hUnitsCan : itemsCanonical (s.units.map encodeBattleUnitView) = true :=
     itemsCanonical_map encodeBattleUnitView s.units (fun u _ => encodeBattleUnitView_isCanonical u)
   have hQueueCan : itemsCanonical (s.actionQueue.map encodeUnitId) = true :=
     itemsCanonical_map encodeUnitId s.actionQueue (fun _ _ => rfl)
+  have hMovesCan : itemsCanonical (s.legalMoves.map encodeHexDto) = true :=
+    itemsCanonical_map encodeHexDto s.legalMoves (fun h _ => encodeHexDto_isCanonical h)
+  have hTargetsCan : itemsCanonical (s.legalTargets.map encodeHexDto) = true :=
+    itemsCanonical_map encodeHexDto s.legalTargets (fun h _ => encodeHexDto_isCanonical h)
   simp only [encodeBattleSnapshotView, CborVal.isCanonical, entriesCanonical, checkMapOrder,
     List.length_cons, List.length_nil, encodeActionCount,
     encodePlyPhaseDto_isCanonical s.phase hphase, encodeList, List.length_map,
-    htiles, hunits, hqueue, hTilesCan, hUnitsCan, hQueueCan, encodeFieldId,
-    encodeBattleOutcomeDto_isCanonical, encodePassStreak, encodeSchemaHash_isCanonical,
-    encodeStallTurns, encodeElement_isCanonical,
+    htiles, hunits, hqueue, hmoves, htargets, hTilesCan, hUnitsCan, hQueueCan, hMovesCan,
+    hTargetsCan, encodeFieldId, encodeBattleOutcomeDto_isCanonical, encodePassStreak,
+    encodeSchemaHash_isCanonical, encodeStallTurns, encodeElement_isCanonical,
     key, NonEmptyText.ofLiteral, Bool.and_true]
   rfl
 
@@ -1321,6 +1339,10 @@ private theorem decodeTileView_encodeTileView (t : TileView) :
   simp [decodeTileView, encodeTileView, asMapEntries, bind, Except.bind,
     decodeHexDto_encodeHexDto, decodeStoneDto_encodeStoneDto]
 
+private theorem decodeWeaponKind_encodeWeaponKind (w : WeaponKind) :
+    decodeWeaponKind (encodeWeaponKind w) = .ok w := by
+  cases w <;> simp [decodeWeaponKind, encodeWeaponKind, bind, Except.bind, ne, NonEmptyText.ofLiteral]
+
 private theorem decodeBattleUnitView_encodeBattleUnitView (u : BattleUnitView) :
     decodeBattleUnitView (encodeBattleUnitView u) = .ok u := by
   cases u
@@ -1328,8 +1350,8 @@ private theorem decodeBattleUnitView_encodeBattleUnitView (u : BattleUnitView) :
     decodeStatVal_encodeStatVal, decodeUnitId_encodeUnitId, decodeHexDto_encodeHexDto,
     decodeStoneDto_encodeStoneDto, decodeBattleUnitKind_encodeBattleUnitKind,
     decodeBattleSide_encodeBattleSide, decodePlayerId_encodePlayerId,
-    decodeDirection_encodeDirection, decodeWeightVal_encodeWeightVal,
-    decodeElement_encodeElement, decodeSquadSlot_encodeSquadSlot]
+    decodeDirection_encodeDirection, decodeWeaponKind_encodeWeaponKind,
+    decodeWeightVal_encodeWeightVal, decodeElement_encodeElement, decodeSquadSlot_encodeSquadSlot]
 
 private theorem decodePlyAction_encodePlyAction (a : PlyAction) :
     decodePlyAction (encodePlyAction a) = .ok a := by
@@ -1392,6 +1414,7 @@ private theorem decodeBattleSnapshotView_encodeBattleSnapshotView (s : BattleSna
     decodeList_encodeList _ encodeTileView decodeTileView decodeTileView_encodeTileView,
     decodeList_encodeList _ encodeBattleUnitView decodeBattleUnitView decodeBattleUnitView_encodeBattleUnitView,
     decodeFieldId_encodeFieldId, decodeBattleOutcomeDto_encodeBattleOutcomeDto,
+    decodeList_encodeList _ encodeHexDto decodeHexDto decodeHexDto_encodeHexDto,
     decodePassStreak_encodePassStreak, decodeSchemaHash_encodeSchemaHash,
     decodeStallTurns_encodeStallTurns,
     decodeList_encodeList _ encodeUnitId (decodeUnitId _) (decodeUnitId_encodeUnitId _),
