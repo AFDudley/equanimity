@@ -1,6 +1,7 @@
 import Equanimity.Types.Values
 import Equanimity.Cli
 import Equanimity.Wire.Schema
+import Equanimity.Battle.Bot
 import EquanimityEmitter.Rust
 import EquanimityEmitter.TypeScript
 
@@ -15,6 +16,7 @@ namespace Equanimity.Machine.Chart
 open Equanimity.Types.Values
 open Equanimity.Cli
 open Equanimity.Wire
+open Equanimity.Battle.Bot
 open EquanimityEmitter.Rust
 open EquanimityEmitter.TypeScript
 
@@ -80,6 +82,7 @@ inductive TerminalOutcome where
   | emitOk (paths : EmitPaths) (schemaHash : SchemaHash)
   | emitCheckClean (paths : EmitPaths) (schemaHash : SchemaHash)
   | emitCheckDrift (target : DriftTarget) (schemaHash : SchemaHash)
+  | balanceOk (summary : BalanceSummary)
   | refused (err : MachineRefusal)
   deriving Repr, BEq, DecidableEq
 
@@ -88,6 +91,7 @@ def TerminalOutcome.exitCode : TerminalOutcome → UInt32
   | .help               => 0
   | .emitOk _ _         => 0
   | .emitCheckClean _ _ => 0
+  | .balanceOk _        => 0
   | .emitCheckDrift _ _ => 1
   | .refused _          => 1
   | .parseError _       => 2
@@ -137,7 +141,8 @@ def step (s : MachineState) (ev : MachineEvent) : StepResult :=
     | .runReplay _ =>
       .halt inv.mode (.refused (notYetWiredRefusal (NonEmptyText.ofLiteral "replay")))
     | .runBalance =>
-      .halt inv.mode (.refused (notYetWiredRefusal (NonEmptyText.ofLiteral "balance")))
+      let summary := runSymmetryBalanceCheck (ActionCount.ofProof 400 (by decide))
+      .halt inv.mode (.balanceOk summary)
   | .start, .emitWritten => .halt .text (.refused unexpectedEventRefusal)
   | .start, .emitCheckFiles _ _ => .halt .text (.refused unexpectedEventRefusal)
   | .start, .ioFailed r => .halt .text (.refused r)

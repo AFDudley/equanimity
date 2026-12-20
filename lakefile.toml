@@ -1,6 +1,7 @@
 name = "equanimity"
 version = "0.2.0"
-defaultTargets = ["Equanimity", "EquanimityEmitter", "equanimity"]
+defaultTargets = ["Equanimity", "EquanimityEmitter", "EquanimityShell", "Tests", "equanimity", "equanimity_tests"]
+testDriver = "equanimity_tests"
 enableArtifactCache = true
 restoreAllArtifacts = true
 
@@ -12,6 +13,9 @@ warningAsError = true
 [exophial]
 shellLib = "EquanimityShell"
 emitterLibs = ["EquanimityEmitter"]
+testLib = "Tests"
+testHarnessModule = "Tests.Harness"
+boundaryEnums = ["Equanimity.Cli.Subcommand", "Equanimity.Cli.GlobalFlag"]
 
 [[lean_lib]]
 name = "Equanimity"
@@ -22,6 +26,13 @@ name = "EquanimityEmitter"
 [[lean_lib]]
 name = "EquanimityShell"
 
+[[lean_lib]]
+name = "Tests"
+
 [[lean_exe]]
 name = "equanimity"
 root = "Main"
+
+[[lean_exe]]
+name = "equanimity_tests"
+root = "Tests.Main"

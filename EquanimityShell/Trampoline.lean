@@ -94,6 +94,15 @@ private def outcomeJson : TerminalOutcome → Json
       ("drift", Json.str target.label),
       ("schemaHash", Json.str hash.raw)
     ]
+  | .balanceOk summary =>
+    Json.mkObj [
+      ("ok", Json.bool true),
+      ("totalMatches", Json.num summary.totalMatches.val),
+      ("attackerWins", Json.num summary.attackerWins.val),
+      ("defenderWins", Json.num summary.defenderWins.val),
+      ("worldWins", Json.num summary.worldWins.val),
+      ("unresolved", Json.num summary.unresolved.val)
+    ]
   | .refused r =>
     Json.mkObj [
       ("ok", Json.bool false),
@@ -110,6 +119,8 @@ private def renderText : TerminalOutcome → IO Unit
     IO.println s!"emit-check clean: {paths.rustPath.raw} and {paths.tsPath.raw} (schemaHash={hash.raw})"
   | .emitCheckDrift target hash =>
     IO.eprintln s!"emit-check drift detected in {target.label} (expected schemaHash={hash.raw})"
+  | .balanceOk summary =>
+    IO.println s!"balance: {summary.totalMatches.val} matches (atk={summary.attackerWins.val}, def={summary.defenderWins.val}, world={summary.worldWins.val}, unresolved={summary.unresolved.val})"
   | .refused r =>
     IO.eprintln s!"error: {r.reason.raw}\nremedy: {r.remedy.raw}"
 

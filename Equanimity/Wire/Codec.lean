@@ -9,8 +9,9 @@ import Equanimity.Wire.Schema
 
   Encodes and decodes every closed wire data type in `Equanimity.Wire.Schema`
   using `Equanimity.Cbor.CborVal`. Records encode as canonical maps sorted by
-  `Cbor.keyLt`; closed sum types encode as canonical maps carrying `"tag"` mapped
-  to the exact variant name from `btProtocol` plus all variant fields sorted by
+  `Cbor.keyLt`; pure unit-variant sum types encode as canonical CBOR text strings
+  matching their exact variant names in `btProtocol`; tagged sum types with fields
+  encode as canonical maps carrying `"tag"` plus all variant fields sorted by
   `Cbor.keyLt`; signed `GridCoord` values encode as RFC 8949 major type 0 (`≥ 0`)
   or major type 1 (`< 0`, magnitude `-1 - z`).
 -/
@@ -94,13 +95,8 @@ private def expectEnd (expected : NonEmptyText) (entries : List (CborText × Cbo
     expectEnd expected [] = .ok () := rfl
 
 private def decodeUnitTag (expected : NonEmptyText) (v : CborVal) :
-    Except WireCodecError NonEmptyText := do
-  let entries ← asMapEntries expected v
-  match entries with
-  | [eTag] =>
-    let vTag ← expectField expected "tag" eTag
-    asNonEmptyText expected vTag
-  | [] | _ :: _ :: _ => .error (.unexpectedShape expected)
+    Except WireCodecError NonEmptyText :=
+  asNonEmptyText expected v
 
 @[simp] private theorem asEntryKey_key (expected : NonEmptyText) (s : String) (h : s ≠ "") :
     asEntryKey expected (key s h) = .ok (ne s h) := rfl
@@ -111,8 +107,8 @@ private def decodeUnitTag (expected : NonEmptyText) (v : CborVal) :
 
 @[simp] private theorem decodeUnitTag_mk (expected : NonEmptyText) (tag : String)
     (h : tag ≠ "") :
-    decodeUnitTag expected (.map [(key "tag", textVal tag h)]) = .ok (ne tag h) := by
-  simp [decodeUnitTag, asMapEntries, ne, bind, Except.bind]
+    decodeUnitTag expected (textVal tag h) = .ok (ne tag h) := by
+  simp [decodeUnitTag, ne]
 
 private def encodeList {α : Type} (f : α → CborVal) (xs : List α) : CborVal :=
   .array (xs.map f)
@@ -429,12 +425,12 @@ private theorem encodeGridCoord_isCanonical (g : GridCoord) :
 
 /-! ### `Element` -/
 
-/-- Encode `Element` as a canonical tagged CBOR map. -/
+/-- Encode `Element` as a canonical CBOR text string matching `btProtocol`. -/
 def encodeElement : Element → CborVal
-  | .earth => .map [(key "tag", textVal "earth")]
-  | .fire  => .map [(key "tag", textVal "fire")]
-  | .wind  => .map [(key "tag", textVal "wind")]
-  | .ice   => .map [(key "tag", textVal "ice")]
+  | .earth => textVal "earth"
+  | .fire  => textVal "fire"
+  | .wind  => textVal "wind"
+  | .ice   => textVal "ice"
 
 @[simp] private def lookupTag {α : Type} (tbl : List (String × α)) (tag : NonEmptyText) :
     Except WireCodecError α :=
@@ -452,14 +448,14 @@ def decodeElement (v : CborVal) : Except WireCodecError Element := do
 
 /-! ### `Direction` -/
 
-/-- Encode `Direction` as a canonical tagged CBOR map. -/
+/-- Encode `Direction` as a canonical CBOR text string matching `btProtocol`. -/
 def encodeDirection : Direction → CborVal
-  | .north     => .map [(key "tag", textVal "north")]
-  | .northeast => .map [(key "tag", textVal "northeast")]
-  | .southeast => .map [(key "tag", textVal "southeast")]
-  | .south     => .map [(key "tag", textVal "south")]
-  | .southwest => .map [(key "tag", textVal "southwest")]
-  | .northwest => .map [(key "tag", textVal "northwest")]
+  | .north     => textVal "north"
+  | .northeast => textVal "northeast"
+  | .southeast => textVal "southeast"
+  | .south     => textVal "south"
+  | .southwest => textVal "southwest"
+  | .northwest => textVal "northwest"
 
 @[simp] private def directionTags : List (String × Direction) :=
   [ ("north", .north), ("northeast", .northeast), ("southeast", .southeast)
@@ -472,12 +468,12 @@ def decodeDirection (v : CborVal) : Except WireCodecError Direction := do
 
 /-! ### `WeaponKind` -/
 
-/-- Encode `WeaponKind` as a canonical tagged CBOR map. -/
+/-- Encode `WeaponKind` as a canonical CBOR text string matching `btProtocol`. -/
 def encodeWeaponKind : WeaponKind → CborVal
-  | .sword => .map [(key "tag", textVal "sword")]
-  | .bow   => .map [(key "tag", textVal "bow")]
-  | .glove => .map [(key "tag", textVal "glove")]
-  | .wand  => .map [(key "tag", textVal "wand")]
+  | .sword => textVal "sword"
+  | .bow   => textVal "bow"
+  | .glove => textVal "glove"
+  | .wand  => textVal "wand"
 
 @[simp] private def weaponKindTags : List (String × WeaponKind) :=
   [("sword", .sword), ("bow", .bow), ("glove", .glove), ("wand", .wand)]
@@ -540,10 +536,10 @@ def decodeHexDto (v : CborVal) : Except WireCodecError HexDto := do
 
 /-! ### `BattleSide` -/
 
-/-- Encode `BattleSide` as a canonical tagged CBOR map. -/
+/-- Encode `BattleSide` as a canonical CBOR text string matching `btProtocol`. -/
 def encodeBattleSide : BattleSide → CborVal
-  | .attacker => .map [(key "tag", textVal "attacker")]
-  | .defender => .map [(key "tag", textVal "defender")]
+  | .attacker => textVal "attacker"
+  | .defender => textVal "defender"
 
 /-- Decode `BattleSide` from a canonical tagged CBOR map. -/
 def decodeBattleSide (v : CborVal) : Except WireCodecError BattleSide := do
@@ -555,11 +551,11 @@ def decodeBattleSide (v : CborVal) : Except WireCodecError BattleSide := do
 
 /-! ### `BattleUnitKind` -/
 
-/-- Encode `BattleUnitKind` as a canonical tagged CBOR map. -/
+/-- Encode `BattleUnitKind` as a canonical CBOR text string matching `btProtocol`. -/
 def encodeBattleUnitKind : BattleUnitKind → CborVal
-  | .scient       => .map [(key "tag", textVal "scient")]
-  | .wildNescient => .map [(key "tag", textVal "wildNescient")]
-  | .mounted      => .map [(key "tag", textVal "mounted")]
+  | .scient       => textVal "scient"
+  | .wildNescient => textVal "wildNescient"
+  | .mounted      => textVal "mounted"
 
 @[simp] private def battleUnitKindTags : List (String × BattleUnitKind) :=
   [("scient", .scient), ("wildNescient", .wildNescient), ("mounted", .mounted)]
@@ -773,12 +769,12 @@ def decodeBattleCommand (v : CborVal) : Except WireCodecError BattleCommand := d
 
 /-! ### `BattleOutcomeDto` -/
 
-/-- Encode `BattleOutcomeDto` as a canonical tagged CBOR map. -/
+/-- Encode `BattleOutcomeDto` as a canonical CBOR text string matching `btProtocol`. -/
 def encodeBattleOutcomeDto : BattleOutcomeDto → CborVal
-  | .inProgress   => .map [(key "tag", textVal "inProgress")]
-  | .attackerWins => .map [(key "tag", textVal "attackerWins")]
-  | .defenderWins => .map [(key "tag", textVal "defenderWins")]
-  | .worldWins    => .map [(key "tag", textVal "worldWins")]
+  | .inProgress   => textVal "inProgress"
+  | .attackerWins => textVal "attackerWins"
+  | .defenderWins => textVal "defenderWins"
+  | .worldWins    => textVal "worldWins"
 
 @[simp] private def battleOutcomeTags : List (String × BattleOutcomeDto) :=
   [ ("inProgress", .inProgress), ("attackerWins", .attackerWins)

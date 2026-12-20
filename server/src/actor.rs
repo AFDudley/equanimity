@@ -220,11 +220,24 @@ where
                 since_seq: _,
             } => match self.get_or_recover_snapshot(match_id) {
                 Ok(Some(view)) => ServerEnvelope::Snapshot { view },
-                Ok(None) => ServerEnvelope::Refusal {
-                    err: WireRefusal::InvalidCommand {
-                        reason: format!("no battle snapshot found for match {match_id}"),
-                    },
-                },
+                Ok(None) => {
+                    let cmd_cbor = match encode_cbor(&cmd) {
+                        Ok(bytes) => bytes,
+                        Err(err) => return ServerEnvelope::Refusal { err },
+                    };
+                    let resp_cbor = match self.kernel.step_battle_cbor(&cmd_cbor) {
+                        Ok(bytes) => bytes,
+                        Err(err) => return ServerEnvelope::Refusal { err },
+                    };
+                    match decode_cbor::<ServerEnvelope>(&resp_cbor) {
+                        Ok(ServerEnvelope::Snapshot { view }) => {
+                            self.snapshots.insert(match_id, view.clone());
+                            ServerEnvelope::Snapshot { view }
+                        }
+                        Ok(other) => other,
+                        Err(err) => ServerEnvelope::Refusal { err },
+                    }
+                }
                 Err(err) => ServerEnvelope::Refusal { err },
             },
             BattleCommand::SubmitAction { match_id, .. }
@@ -385,9 +398,50 @@ where
     }
 }
 
+fn canonicalize_cbor_value(val: ciborium::Value) -> Result<ciborium::Value, WireRefusal> {
+    match val {
+        ciborium::Value::Array(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                out.push(canonicalize_cbor_value(item)?);
+            }
+            Ok(ciborium::Value::Array(out))
+        }
+        ciborium::Value::Map(entries) => {
+            let mut keyed: Vec<(Vec<u8>, ciborium::Value, ciborium::Value)> =
+                Vec::with_capacity(entries.len());
+            for (k, v) in entries {
+                let ck = canonicalize_cbor_value(k)?;
+                let cv = canonicalize_cbor_value(v)?;
+                let mut k_bytes = Vec::new();
+                ciborium::into_writer(&ck, &mut k_bytes).map_err(|e| {
+                    WireRefusal::InvalidCommand {
+                        reason: format!("CBOR map key canonicalize failed: {e}"),
+                    }
+                })?;
+                keyed.push((k_bytes, ck, cv));
+            }
+            // RFC 8949 Section 4.2.1 deterministic map key ordering:
+            // shorter encoded key bytes first, then lexicographical byte order.
+            keyed.sort_by(|a, b| a.0.len().cmp(&b.0.len()).then_with(|| a.0.cmp(&b.0)));
+            let sorted = keyed.into_iter().map(|(_, k, v)| (k, v)).collect();
+            Ok(ciborium::Value::Map(sorted))
+        }
+        ciborium::Value::Tag(tag, inner) => {
+            let inner_c = canonicalize_cbor_value(*inner)?;
+            Ok(ciborium::Value::Tag(tag, Box::new(inner_c)))
+        }
+        other => Ok(other),
+    }
+}
+
 fn encode_cbor<T: Serialize>(value: &T) -> Result<Vec<u8>, WireRefusal> {
+    let raw = ciborium::Value::serialized(value).map_err(|e| WireRefusal::InvalidCommand {
+        reason: format!("CBOR encode failed: {e}"),
+    })?;
+    let canonical = canonicalize_cbor_value(raw)?;
     let mut buf = Vec::new();
-    ciborium::into_writer(value, &mut buf).map_err(|e| WireRefusal::InvalidCommand {
+    ciborium::into_writer(&canonical, &mut buf).map_err(|e| WireRefusal::InvalidCommand {
         reason: format!("CBOR encode failed: {e}"),
     })?;
     Ok(buf)

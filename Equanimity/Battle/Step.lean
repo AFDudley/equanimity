@@ -570,6 +570,13 @@ def BattleState.applyTimeout (st : BattleState) : BattleState :=
       | .mountTargetNotWildNescient => st
       | .mountRequiresScient        => st
 
+private def rotateQueueForActive (st : BattleState) : List UnitId :=
+  match st.activeUnit with
+  | .empty => st.queue.map (fun e => e.unitId)
+  | .active entry =>
+    let ids := st.queue.map (fun e => e.unitId)
+    entry.unitId :: ids.filter (fun id => id != entry.unitId)
+
 /-- Project the battle state onto the canonical wire snapshot view pinned to `btSchemaHash`. -/
 def BattleState.toSnapshotView (st : BattleState) : BattleSnapshotView :=
   { matchId      := st.matchId
@@ -580,7 +587,7 @@ def BattleState.toSnapshotView (st : BattleState) : BattleSnapshotView :=
     outcome      := st.outcome
     passStreak   := st.passStreak
     stallTurns   := st.stallTurns
-    actionQueue  := st.queue.map (fun e => e.unitId)
+    actionQueue  := rotateQueueForActive st
     units        := st.units.map PlacedUnit.toView
     tiles        := st.tiles.map BattleTile.toView }
 
@@ -680,6 +687,117 @@ theorem step_pass_eight_terminates_defender_wins
   unfold finalizeStep
   dsimp only
   exact evaluateOutcome_ne_inProgress_of_passMax _ _ _ (incCapped_passStreak_of_seven st.passStreak hPass)
+
+private theorem finalizeStep_matchId
+    (st : BattleState) (post : ImpactResult) (uid : UnitId) (fk : FirstActionKind)
+    (retreated passed : Bool) :
+    (finalizeStep st post uid fk retreated passed).matchId = st.matchId := rfl
+
+private theorem executeTargetRequest_preserves_matchId
+    (st st' : BattleState) (u : PlacedUnit) (req : TargetRequest)
+    (h : executeTargetRequest st u req = .ok st') : st'.matchId = st.matchId := by
+  unfold executeTargetRequest at h
+  cases hres : resolveTarget u.pos (unitWeaponKind u.unit) req with
+  | error te => simp [hres] at h
+  | ok res =>
+    simp only [hres] at h
+    split at h
+    · cases h; exact finalizeStep_matchId _ _ _ _ _ _
+    · cases h
+
+private theorem stepAuthorized_preserves_matchId
+    (st st' : BattleState) (actor : UnitId) (action : PlyAction)
+    (h : stepAuthorized st actor action = .ok st') : st'.matchId = st.matchId := by
+  unfold stepAuthorized at h
+  cases hact : st.activeUnit with
+  | empty => simp [hact] at h
+  | active entry =>
+    simp only [hact] at h
+    split at h
+    · cases h
+    · cases hfind : findUnitById st.units actor with
+      | none => simp [hfind] at h
+      | some u =>
+        simp only [hfind] at h
+        cases action with
+        | move destDto =>
+          dsimp only at h
+          cases hc : hexDtoToCube destDto with
+          | error e => simp [hc] at h
+          | ok dest =>
+            simp only [hc] at h
+            split at h
+            · cases hf : findUnitAtHex st.units dest with
+              | some _ => simp [hf] at h
+              | none => simp only [hf] at h; cases h; rfl
+            · cases h
+        | mount hexDto =>
+          dsimp only at h
+          cases hu : u.unit with
+          | wildNescient _ => simp [hu] at h
+          | mounted _ _ => simp [hu] at h
+          | scient rider =>
+            simp only [hu] at h
+            cases hc : hexDtoToCube hexDto with
+            | error e => simp [hc] at h
+            | ok dest =>
+              simp only [hc] at h
+              split at h
+              · cases hf : findUnitAtHex st.units dest with
+                | none => simp [hf] at h
+                | some target =>
+                  simp only [hf] at h
+                  cases ht : target.unit with
+                  | scient _ => simp [ht] at h
+                  | mounted _ _ => simp [ht] at h
+                  | wildNescient m => simp only [ht] at h; cases h; rfl
+              · cases h
+        | targetSingle targetDto =>
+          dsimp only at h
+          cases hc : hexDtoToCube targetDto with
+          | error e => simp [hc] at h
+          | ok target =>
+            simp only [hc] at h
+            exact executeTargetRequest_preserves_matchId st st' u (.single target) h
+        | targetBow dir targetDtos =>
+          dsimp only at h
+          cases hc : hexDtosToCubes targetDtos with
+          | error e => simp [hc] at h
+          | ok cubes =>
+            simp only [hc] at h
+            cases hne : NonEmpty.ofList? cubes with
+            | none => simp [hne] at h
+            | some ne =>
+              simp only [hne] at h
+              exact executeTargetRequest_preserves_matchId st st' u (.bowVolley dir ne) h
+        | pass =>
+          dsimp only at h; cases h; rfl
+        | retreat =>
+          dsimp only at h; cases h; rfl
+        | surrender =>
+          dsimp only at h; cases h; rfl
+
+theorem BattleState.step_preserves_matchId
+    (st st' : BattleState) (actor : UnitId) (action : PlyAction)
+    (h : BattleState.step st actor action = .ok st') : st'.matchId = st.matchId := by
+  unfold BattleState.step at h
+  cases ho : st.outcome with
+  | attackerWins => simp [ho] at h
+  | defenderWins => simp [ho] at h
+  | worldWins => simp [ho] at h
+  | inProgress =>
+    simp only [ho] at h
+    cases hp : st.phase with
+    | firstAction =>
+      simp only [hp] at h
+      exact stepAuthorized_preserves_matchId st st' actor action h
+    | secondAction uid fk =>
+      simp only [hp] at h
+      split at h
+      · split at h
+        · cases h
+        · exact stepAuthorized_preserves_matchId st st' actor action h
+      · cases h
 
 /-- Enforces: INV-BT-03 -/
 theorem toSnapshotView_preserves_schema_hash (st : BattleState) :

@@ -412,7 +412,7 @@ impl<A: BattleActorHandle> AgentSupervisor<A> {
 
         let cmd = BattleCommand::SubmitAction {
             match_id: snapshot.match_id,
-            actor: unit.owner,
+            actor: unit.id,
             action,
         };
         let _envelope = self.actor.submit_command(cmd).await;
@@ -662,7 +662,7 @@ mod tests {
             cmds[0],
             BattleCommand::SubmitAction {
                 match_id: 42,
-                actor: 10,
+                actor: 100,
                 action: PlyAction::Move {
                     dest: HexDto { x: 1, y: -1, z: 0 },
                 },
@@ -796,7 +796,7 @@ mod tests {
             cmds[0],
             BattleCommand::SubmitAction {
                 match_id: 42,
-                actor: 10,
+                actor: 100,
                 action: PlyAction::Move { .. },
             }
         ));

@@ -1,7 +1,6 @@
 .lake/
 *.olean
 *.ilean
-*.c
 *.o
 server/target/
 client/node_modules/

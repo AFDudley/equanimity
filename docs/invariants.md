@@ -117,7 +117,20 @@ New `INV-*` clauses are added atomically with each wave so every declared
 - **INV-FLD-02** (`machine-clause`, rung: `Proof`):
   `World.Field.replantExpiredCrop` strictly conserves elemental weight when auto-replanting unharvested crops after one game year.
 
-## 6. Domain Assumptions (`D` — External Boundaries)
+## 6. Battle Bot, World Reducer & FFI Dispatch (Wave 4)
+
+- **INV-BOT-01** (`machine-clause`, rung: `Proof`):
+  `Battle.Bot.runMatchSteps` preserves `matchId` across arbitrary step budgets and is a no-op on ended battles.
+- **INV-BOT-02** (`machine-clause`, rung: `Proof`):
+  `Battle.Bot.runSymmetryBalanceCheck` partitions every matchup outcome into `(attackerWins, defenderWins, worldWins, unresolved)` summing exactly to `totalMatches`.
+- **INV-WLD-01** (`machine-clause`, rung: `Proof`):
+  `World.Step.stepWorld` refuses events on ended worlds (`worldAlreadyEnded`) and preserves field count across `advanceDay` rollovers.
+- **INV-WLD-02** (`machine-clause`, rung: `Proof`):
+  `World.Step.stepWorld` grants `claimMajorityVictory` only to a non-world player holding strictly more than half of all fields.
+- **INV-FFI-01** (`machine-clause`, rung: `Proof`):
+  `Wire.Dispatch.dispatchCommand` accepts `btSchemaHash` with `handshakeOk` and rejects every mismatched schema digest fail-closed with `schemaMismatch`.
+
+## 7. Domain Assumptions (`D` — External Boundaries)
 
 - **DA-SQLITE-01** (`domain-assumption`, boundary: `SQLite`):
   SQLite WAL mode commits each single-actor event transaction atomically and durably before the Rust shell publishes the new immutable snapshot.
