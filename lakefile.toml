@@ -1,0 +1,13 @@
+name = "equanimity"
+version = "0.2.0"
+defaultTargets = ["Equanimity"]
+enableArtifactCache = true
+restoreAllArtifacts = true
+
+[leanOptions]
+autoImplicit = false
+relaxedAutoImplicit = false
+warningAsError = true
+
+[[lean_lib]]
+name = "Equanimity"

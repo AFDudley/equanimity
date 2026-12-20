@@ -1,42 +1,11 @@
-# Equanimity
+# Equanimity (v2 — BTEQ 2.5)
 
-Equanimity is a world building game with a heavy emphasis on squad-based turn-based combat and balance.
+Deterministic world-building strategy and squad-based hex tactics (Binary Tactics), built on a single pure Lean 4.35.0 authoritative core, theorem-anchored Rust/TypeScript wire emitters, an `axum` + SQLite WAL server shell, and a WebGL/PixiJS + Capacitor client.
 
-## Installation
+## Architecture
 
-First, create a virtualenv, clone the repository into the env, cd into repo.
-
-Then, install dependencies:
-
-> $ pip install -r requirements.txt
-
-Then, make directories:
-
-> $ mkdir logs
-
-> $ mkdir -p DBs/World
-
-Start ZODB instance:
-
-> $ runzeo -C zeo/zeoWorld.conf &
-
-Next, create world:
-
-> $ tools/init._db.py
-
-Run wsgi server:
-
-> $ ./run_wsgi_server.sh
-
-Finally, run demo:
-
-> $ tools/demo.py --url=http://127.0.0.1:8080
-
-##Running tests
-From inside virtualenv
-> $ ./setup.py test [--nose-only] [--run-failed]
-
-Coverage statements should print to the terminal when running the tests.
---nose-only indicates to run only the nose test runner, and not the pep8 and pyflakes checkers
---run-failed passes this option to nose, which will only re-run failed tests
-
+- **Pure core (`Equanimity`):** Zero `IO`, zero `Lean.Json`, zero raw primitives outside `Equanimity.Types.Values`, standard axioms only (`propext`, `Classical.choice`, `Quot.sound`).
+- **Vocabulary & invariants:** [glossary.md](glossary.md) (Stratum 0) and [docs/invariants.md](docs/invariants.md) (Stratum 1), enforced continuously by `aspergillus` v2.
+- **Wire emitter (`EquanimityEmitter`):** Emits hash-verified `equanimity_wire.rs` and `equanimity_wire.ts` from `Equanimity.Wire.Schema`.
+- **Server (`server/`):** Rust `axum` + `tokio` + `rusqlite` WAL actor calling compiled `libequanimity.so`.
+- **Client (`client/`):** TypeScript WebGL/PixiJS client wrapped in Capacitor for Android and iOS.
