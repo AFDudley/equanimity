@@ -11,3 +11,6 @@ warningAsError = true
 
 [[lean_lib]]
 name = "Equanimity"
+
+[[lean_lib]]
+name = "EquanimityEmitter"
