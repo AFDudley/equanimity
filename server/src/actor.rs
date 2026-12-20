@@ -1,0 +1,812 @@
+use std::collections::HashMap;
+use std::io::Cursor;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::de::DeserializeOwned;
+use serde::Serialize;
+use tokio::sync::{broadcast, mpsc, oneshot};
+
+use crate::generated::equanimity_wire::{
+    verify_schema_hash, BattleCommand, BattleSnapshotView, ServerEnvelope, WireRefusal,
+    SCHEMA_HASH,
+};
+use crate::traits::{ActorError, BattleActorHandle, EventStore, LeanKernelBridge, StoredEvent};
+
+/// Default bounded capacity for the actor command channel (backpressure).
+pub const DEFAULT_COMMAND_CHANNEL_CAPACITY: usize = 256;
+
+/// Default capacity for the post-commit snapshot broadcast channel.
+pub const DEFAULT_BROADCAST_CAPACITY: usize = 256;
+
+/// Persist a canonical CBOR snapshot every `SNAPSHOT_INTERVAL` committed events.
+pub const SNAPSHOT_INTERVAL: u64 = 16;
+
+enum ActorRequest {
+    Command {
+        cmd: BattleCommand,
+        reply: oneshot::Sender<ServerEnvelope>,
+    },
+    LatestSnapshot {
+        match_id: u64,
+        reply: oneshot::Sender<Option<BattleSnapshotView>>,
+    },
+}
+
+/// Cloneable async handle to the single dedicated Lean battle actor thread.
+#[derive(Clone)]
+pub struct ActorHandle {
+    cmd_tx: mpsc::Sender<ActorRequest>,
+    events_tx: broadcast::Sender<ServerEnvelope>,
+}
+
+impl BattleActorHandle for ActorHandle {
+    async fn submit_command(&self, cmd: BattleCommand) -> ServerEnvelope {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        if self
+            .cmd_tx
+            .send(ActorRequest::Command {
+                cmd,
+                reply: reply_tx,
+            })
+            .await
+            .is_err()
+        {
+            return ServerEnvelope::Refusal {
+                err: WireRefusal::InvalidCommand {
+                    reason: "battle actor channel is closed".to_string(),
+                },
+            };
+        }
+        reply_rx.await.unwrap_or_else(|_| ServerEnvelope::Refusal {
+            err: WireRefusal::InvalidCommand {
+                reason: "battle actor dropped command reply".to_string(),
+            },
+        })
+    }
+
+    async fn latest_snapshot(&self, match_id: u64) -> Option<BattleSnapshotView> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        if self
+            .cmd_tx
+            .send(ActorRequest::LatestSnapshot {
+                match_id,
+                reply: reply_tx,
+            })
+            .await
+            .is_err()
+        {
+            return None;
+        }
+        reply_rx.await.ok().flatten()
+    }
+
+    fn subscribe(&self) -> broadcast::Receiver<ServerEnvelope> {
+        self.events_tx.subscribe()
+    }
+}
+
+/// Spawns a single OS thread that exclusively owns `(EventStore, LeanKernelBridge, snapshots)`.
+pub struct SingleThreadBattleActor;
+
+impl SingleThreadBattleActor {
+    /// Start the actor with default channel capacities after verifying the kernel schema hash.
+    pub fn spawn_default<S, K>(store: S, kernel: K) -> Result<ActorHandle, ActorError>
+    where
+        S: EventStore,
+        K: LeanKernelBridge,
+    {
+        Self::spawn(
+            store,
+            kernel,
+            DEFAULT_COMMAND_CHANNEL_CAPACITY,
+            DEFAULT_BROADCAST_CAPACITY,
+        )
+    }
+
+    /// Start the actor with explicit bounded channel capacities.
+    ///
+    /// Fails closed before returning a handle if `kernel.verify_kernel_schema_hash()` fails.
+    pub fn spawn<S, K>(
+        store: S,
+        kernel: K,
+        command_capacity: usize,
+        broadcast_capacity: usize,
+    ) -> Result<ActorHandle, ActorError>
+    where
+        S: EventStore,
+        K: LeanKernelBridge,
+    {
+        if command_capacity == 0 {
+            return Err(ActorError(WireRefusal::InvalidCommand {
+                reason: "command channel capacity must be at least 1".to_string(),
+            }));
+        }
+        if broadcast_capacity == 0 {
+            return Err(ActorError(WireRefusal::InvalidCommand {
+                reason: "broadcast channel capacity must be at least 1".to_string(),
+            }));
+        }
+
+        let (cmd_tx, cmd_rx) = mpsc::channel(command_capacity);
+        let (events_tx, _events_rx) = broadcast::channel(broadcast_capacity);
+        let thread_events_tx = events_tx.clone();
+        let (boot_tx, boot_rx) = std::sync::mpsc::sync_channel::<Result<(), WireRefusal>>(1);
+
+        let join = std::thread::Builder::new()
+            .name("equanimity-lean-actor".into())
+            .spawn(move || {
+                if let Err(err) = kernel.verify_kernel_schema_hash() {
+                    let _ = boot_tx.send(Err(err));
+                    return;
+                }
+                let _ = boot_tx.send(Ok(()));
+
+                let mut state = ActorState {
+                    store,
+                    kernel,
+                    snapshots: HashMap::new(),
+                    events_tx: thread_events_tx,
+                };
+                state.run_loop(cmd_rx);
+            })
+            .map_err(|e| {
+                ActorError(WireRefusal::InvalidCommand {
+                    reason: format!("failed to spawn equanimity-lean-actor thread: {e}"),
+                })
+            })?;
+
+        match boot_rx.recv() {
+            Ok(Ok(())) => Ok(ActorHandle { cmd_tx, events_tx }),
+            Ok(Err(err)) => {
+                let _ = join.join();
+                Err(ActorError(err))
+            }
+            Err(_) => {
+                let _ = join.join();
+                Err(ActorError(WireRefusal::InvalidCommand {
+                    reason: "battle actor terminated before completing schema verification"
+                        .to_string(),
+                }))
+            }
+        }
+    }
+}
+
+struct ActorState<S, K> {
+    store: S,
+    kernel: K,
+    snapshots: HashMap<u64, BattleSnapshotView>,
+    events_tx: broadcast::Sender<ServerEnvelope>,
+}
+
+impl<S, K> ActorState<S, K>
+where
+    S: EventStore,
+    K: LeanKernelBridge,
+{
+    fn run_loop(&mut self, mut cmd_rx: mpsc::Receiver<ActorRequest>) {
+        while let Some(req) = cmd_rx.blocking_recv() {
+            match req {
+                ActorRequest::Command { cmd, reply } => {
+                    let env = self.handle_command(cmd);
+                    let _ = reply.send(env);
+                }
+                ActorRequest::LatestSnapshot { match_id, reply } => {
+                    let snap = self.get_or_recover_snapshot(match_id).ok().flatten();
+                    let _ = reply.send(snap);
+                }
+            }
+        }
+    }
+
+    fn handle_command(&mut self, cmd: BattleCommand) -> ServerEnvelope {
+        match cmd {
+            BattleCommand::Handshake { schema_hash } => {
+                if verify_schema_hash(&schema_hash) {
+                    ServerEnvelope::HandshakeOk {
+                        schema_hash: SCHEMA_HASH.to_string(),
+                    }
+                } else {
+                    ServerEnvelope::Refusal {
+                        err: WireRefusal::SchemaMismatch {
+                            expected: SCHEMA_HASH.to_string(),
+                            actual: schema_hash,
+                        },
+                    }
+                }
+            }
+            BattleCommand::SyncSince {
+                match_id,
+                since_seq: _,
+            } => match self.get_or_recover_snapshot(match_id) {
+                Ok(Some(view)) => ServerEnvelope::Snapshot { view },
+                Ok(None) => ServerEnvelope::Refusal {
+                    err: WireRefusal::InvalidCommand {
+                        reason: format!("no battle snapshot found for match {match_id}"),
+                    },
+                },
+                Err(err) => ServerEnvelope::Refusal { err },
+            },
+            BattleCommand::SubmitAction { match_id, .. }
+            | BattleCommand::TickTimeout { match_id, .. } => self.step_and_commit(match_id, &cmd),
+        }
+    }
+
+    fn step_and_commit(&mut self, match_id: u64, cmd: &BattleCommand) -> ServerEnvelope {
+        let cmd_cbor = match encode_cbor(cmd) {
+            Ok(bytes) => bytes,
+            Err(err) => return ServerEnvelope::Refusal { err },
+        };
+        let resp_cbor = match self.kernel.step_battle_cbor(&cmd_cbor) {
+            Ok(bytes) => bytes,
+            Err(err) => return ServerEnvelope::Refusal { err },
+        };
+        let envelope: ServerEnvelope = match decode_cbor(&resp_cbor) {
+            Ok(env) => env,
+            Err(err) => return ServerEnvelope::Refusal { err },
+        };
+
+        if let ServerEnvelope::Snapshot { ref view } = envelope {
+            if view.match_id != match_id {
+                return ServerEnvelope::Refusal {
+                    err: WireRefusal::InvalidCommand {
+                        reason: format!(
+                            "kernel snapshot match_id {} does not match command match_id {match_id}",
+                            view.match_id
+                        ),
+                    },
+                };
+            }
+
+            let wall_ts_ms = current_wall_ts_ms();
+            let seq = match self.store.append_event(match_id, wall_ts_ms, &cmd_cbor) {
+                Ok(seq) => seq,
+                Err(e) => {
+                    return ServerEnvelope::Refusal {
+                        err: WireRefusal::InvalidCommand {
+                            reason: format!("failed to persist battle event: {e}"),
+                        },
+                    };
+                }
+            };
+
+            if seq > 0 && seq % SNAPSHOT_INTERVAL == 0 {
+                let state_cbor = match encode_cbor(view) {
+                    Ok(bytes) => bytes,
+                    Err(err) => return ServerEnvelope::Refusal { err },
+                };
+                if let Err(e) = self.store.save_snapshot(match_id, seq, &state_cbor) {
+                    return ServerEnvelope::Refusal {
+                        err: WireRefusal::InvalidCommand {
+                            reason: format!("failed to persist snapshot at seq {seq}: {e}"),
+                        },
+                    };
+                }
+            }
+
+            // Durable store write succeeded before updating cache or publishing.
+            self.snapshots.insert(match_id, view.clone());
+            let _ = self.events_tx.send(envelope.clone());
+        }
+
+        envelope
+    }
+
+    fn get_or_recover_snapshot(
+        &mut self,
+        match_id: u64,
+    ) -> Result<Option<BattleSnapshotView>, WireRefusal> {
+        if let Some(cached) = self.snapshots.get(&match_id) {
+            return Ok(Some(cached.clone()));
+        }
+
+        let stored_snap = self.store.load_latest_snapshot(match_id).map_err(|e| {
+            WireRefusal::InvalidCommand {
+                reason: format!("failed to load latest snapshot: {e}"),
+            }
+        })?;
+
+        if let Some(snap) = stored_snap {
+            let base_view: BattleSnapshotView = decode_cbor(&snap.state_cbor)?;
+            let tail_events: Vec<StoredEvent> = self
+                .store
+                .load_events_since(match_id, snap.seq)
+                .map_err(|e| WireRefusal::InvalidCommand {
+                    reason: format!("failed to load events since seq {}: {e}", snap.seq),
+                })?
+                .into_iter()
+                .filter(|ev| ev.seq > snap.seq)
+                .collect();
+
+            if tail_events.is_empty() {
+                self.snapshots.insert(match_id, base_view.clone());
+                return Ok(Some(base_view));
+            }
+
+            let all_events = self.store.load_events_since(match_id, 0).map_err(|e| {
+                WireRefusal::InvalidCommand {
+                    reason: format!("failed to load event log for replay: {e}"),
+                }
+            })?;
+            let replay_events = if all_events.is_empty() {
+                tail_events
+            } else {
+                all_events
+            };
+            let replayed = self.replay_events(match_id, &replay_events)?;
+            self.snapshots.insert(match_id, replayed.clone());
+            return Ok(Some(replayed));
+        }
+
+        let events = self.store.load_events_since(match_id, 0).map_err(|e| {
+            WireRefusal::InvalidCommand {
+                reason: format!("failed to load events for match {match_id}: {e}"),
+            }
+        })?;
+        if events.is_empty() {
+            return Ok(None);
+        }
+
+        let replayed = self.replay_events(match_id, &events)?;
+        self.snapshots.insert(match_id, replayed.clone());
+        Ok(Some(replayed))
+    }
+
+    fn replay_events(
+        &self,
+        match_id: u64,
+        events: &[StoredEvent],
+    ) -> Result<BattleSnapshotView, WireRefusal> {
+        let mut commands = Vec::with_capacity(events.len());
+        for ev in events {
+            let cmd: BattleCommand = decode_cbor(&ev.payload_cbor)?;
+            commands.push(cmd);
+        }
+        let commands_cbor = encode_cbor(&commands)?;
+        let resp_cbor = self.kernel.replay_battle_cbor(&commands_cbor)?;
+        let envelope: ServerEnvelope = decode_cbor(&resp_cbor)?;
+        match envelope {
+            ServerEnvelope::Snapshot { view } => {
+                if view.match_id != match_id {
+                    return Err(WireRefusal::InvalidCommand {
+                        reason: format!(
+                            "replayed snapshot match_id {} does not match requested match_id {match_id}",
+                            view.match_id
+                        ),
+                    });
+                }
+                Ok(view)
+            }
+            ServerEnvelope::Refusal { err } => Err(err),
+            ServerEnvelope::HandshakeOk { .. } => Err(WireRefusal::InvalidCommand {
+                reason: "unexpected handshakeOk response from replay_battle_cbor".to_string(),
+            }),
+        }
+    }
+}
+
+fn encode_cbor<T: Serialize>(value: &T) -> Result<Vec<u8>, WireRefusal> {
+    let mut buf = Vec::new();
+    ciborium::into_writer(value, &mut buf).map_err(|e| WireRefusal::InvalidCommand {
+        reason: format!("CBOR encode failed: {e}"),
+    })?;
+    Ok(buf)
+}
+
+fn decode_cbor<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, WireRefusal> {
+    let mut cursor = Cursor::new(bytes);
+    let value = ciborium::from_reader(&mut cursor).map_err(|e| WireRefusal::InvalidCommand {
+        reason: format!("CBOR decode failed: {e}"),
+    })?;
+    if cursor.position() as usize != bytes.len() {
+        return Err(WireRefusal::InvalidCommand {
+            reason: format!(
+                "CBOR trailing bytes: consumed {} of {} bytes",
+                cursor.position(),
+                bytes.len()
+            ),
+        });
+    }
+    Ok(value)
+}
+
+fn current_wall_ts_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use super::*;
+    use crate::generated::equanimity_wire::{
+        BattleOutcomeDto, Element, PlyAction, PlyPhaseDto,
+    };
+    use crate::traits::{StoreError, StoredSnapshot};
+
+    fn sample_snapshot(match_id: u64, seq: u64) -> BattleSnapshotView {
+        BattleSnapshotView {
+            match_id,
+            seq,
+            schema_hash: SCHEMA_HASH.to_string(),
+            field_primary: Element::Fire,
+            phase: PlyPhaseDto::FirstAction,
+            outcome: BattleOutcomeDto::InProgress,
+            pass_streak: 0,
+            stall_turns: 0,
+            action_queue: vec![1, 2],
+            units: Vec::new(),
+            tiles: Vec::new(),
+        }
+    }
+
+    #[derive(Default)]
+    struct MockStoreState {
+        events: Vec<StoredEvent>,
+        snapshots: HashMap<u64, StoredSnapshot>,
+        next_seq: HashMap<u64, u64>,
+        fail_next_append: bool,
+        snapshot_saves: Vec<(u64, u64)>,
+        op_log: Vec<&'static str>,
+    }
+
+    #[derive(Clone, Default)]
+    struct MockStore {
+        state: Arc<Mutex<MockStoreState>>,
+    }
+
+    impl EventStore for MockStore {
+        fn append_event(
+            &mut self,
+            match_id: u64,
+            wall_ts_ms: u64,
+            payload_cbor: &[u8],
+        ) -> Result<u64, StoreError> {
+            let mut st = self.state.lock().expect("lock poisoned");
+            st.op_log.push("append_event");
+            if st.fail_next_append {
+                st.fail_next_append = false;
+                return Err(StoreError::Sqlite("injected write failure".to_string()));
+            }
+            let seq = {
+                let entry = st.next_seq.entry(match_id).or_insert(0);
+                *entry += 1;
+                *entry
+            };
+            st.events.push(StoredEvent {
+                seq,
+                match_id,
+                wall_ts_ms,
+                payload_cbor: payload_cbor.to_vec(),
+            });
+            Ok(seq)
+        }
+
+        fn save_snapshot(
+            &mut self,
+            match_id: u64,
+            seq: u64,
+            state_cbor: &[u8],
+        ) -> Result<(), StoreError> {
+            let mut st = self.state.lock().expect("lock poisoned");
+            st.op_log.push("save_snapshot");
+            st.snapshot_saves.push((match_id, seq));
+            st.snapshots.insert(
+                match_id,
+                StoredSnapshot {
+                    match_id,
+                    seq,
+                    state_cbor: state_cbor.to_vec(),
+                },
+            );
+            Ok(())
+        }
+
+        fn load_latest_snapshot(
+            &self,
+            match_id: u64,
+        ) -> Result<Option<StoredSnapshot>, StoreError> {
+            let st = self.state.lock().expect("lock poisoned");
+            Ok(st.snapshots.get(&match_id).cloned())
+        }
+
+        fn load_events_since(
+            &self,
+            match_id: u64,
+            since_seq: u64,
+        ) -> Result<Vec<StoredEvent>, StoreError> {
+            let st = self.state.lock().expect("lock poisoned");
+            Ok(st
+                .events
+                .iter()
+                .filter(|ev| ev.match_id == match_id && ev.seq > since_seq)
+                .cloned()
+                .collect())
+        }
+    }
+
+    struct MockKernel {
+        schema_ok: bool,
+        store_for_order_check: Option<Arc<Mutex<MockStoreState>>>,
+        next_step_seq: Mutex<HashMap<u64, u64>>,
+        replay_called: Arc<AtomicBool>,
+    }
+
+    impl MockKernel {
+        fn new(schema_ok: bool) -> Self {
+            Self {
+                schema_ok,
+                store_for_order_check: None,
+                next_step_seq: Mutex::new(HashMap::new()),
+                replay_called: Arc::new(AtomicBool::new(false)),
+            }
+        }
+    }
+
+    impl LeanKernelBridge for MockKernel {
+        fn verify_kernel_schema_hash(&self) -> Result<(), WireRefusal> {
+            if self.schema_ok {
+                Ok(())
+            } else {
+                Err(WireRefusal::SchemaMismatch {
+                    expected: SCHEMA_HASH.to_string(),
+                    actual: "deadbeef".to_string(),
+                })
+            }
+        }
+
+        fn step_battle_cbor(&self, command_cbor: &[u8]) -> Result<Vec<u8>, WireRefusal> {
+            let cmd: BattleCommand = decode_cbor(command_cbor)?;
+            let match_id = match cmd {
+                BattleCommand::SubmitAction { match_id, .. }
+                | BattleCommand::TickTimeout { match_id, .. } => match_id,
+                _ => {
+                    return Err(WireRefusal::InvalidCommand {
+                        reason: "unexpected command in step_battle_cbor".to_string(),
+                    })
+                }
+            };
+            let mut seqs = self.next_step_seq.lock().expect("lock poisoned");
+            let seq = {
+                let entry = seqs.entry(match_id).or_insert(0);
+                *entry += 1;
+                *entry
+            };
+            if let Some(ref st_arc) = self.store_for_order_check {
+                st_arc.lock().expect("lock poisoned").op_log.push("step");
+            }
+            let env = ServerEnvelope::Snapshot {
+                view: sample_snapshot(match_id, seq),
+            };
+            encode_cbor(&env)
+        }
+
+        fn replay_battle_cbor(&self, commands_cbor: &[u8]) -> Result<Vec<u8>, WireRefusal> {
+            self.replay_called.store(true, Ordering::SeqCst);
+            let cmds: Vec<BattleCommand> = decode_cbor(commands_cbor)?;
+            let match_id = cmds
+                .iter()
+                .find_map(|c| match c {
+                    BattleCommand::SubmitAction { match_id, .. }
+                    | BattleCommand::TickTimeout { match_id, .. } => Some(*match_id),
+                    _ => None,
+                })
+                .ok_or_else(|| WireRefusal::InvalidCommand {
+                    reason: "no match_id in replay commands".to_string(),
+                })?;
+            let env = ServerEnvelope::Snapshot {
+                view: sample_snapshot(match_id, cmds.len() as u64),
+            };
+            encode_cbor(&env)
+        }
+    }
+
+    #[test]
+    fn boot_fails_closed_on_kernel_schema_mismatch() {
+        let store = MockStore::default();
+        let kernel = MockKernel::new(false);
+        let res = SingleThreadBattleActor::spawn_default(store, kernel);
+        let err = match res {
+            Ok(_) => panic!("expected boot failure on schema mismatch"),
+            Err(e) => e,
+        };
+        assert_eq!(
+            err.0,
+            WireRefusal::SchemaMismatch {
+                expected: SCHEMA_HASH.to_string(),
+                actual: "deadbeef".to_string(),
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn handshake_refuses_schema_mismatch_and_accepts_match() {
+        let store = MockStore::default();
+        let kernel = MockKernel::new(true);
+        let handle = SingleThreadBattleActor::spawn_default(store, kernel)
+            .map_err(|e| e.0)
+            .expect("actor spawns");
+
+        let ok = handle
+            .submit_command(BattleCommand::Handshake {
+                schema_hash: SCHEMA_HASH.to_string(),
+            })
+            .await;
+        assert_eq!(
+            ok,
+            ServerEnvelope::HandshakeOk {
+                schema_hash: SCHEMA_HASH.to_string(),
+            }
+        );
+
+        let bad = handle
+            .submit_command(BattleCommand::Handshake {
+                schema_hash: "0000".to_string(),
+            })
+            .await;
+        assert_eq!(
+            bad,
+            ServerEnvelope::Refusal {
+                err: WireRefusal::SchemaMismatch {
+                    expected: SCHEMA_HASH.to_string(),
+                    actual: "0000".to_string(),
+                },
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn commits_store_before_cache_and_broadcast_and_snapshots_every_16() {
+        let store = MockStore::default();
+        let store_state = Arc::clone(&store.state);
+        let mut kernel = MockKernel::new(true);
+        kernel.store_for_order_check = Some(Arc::clone(&store_state));
+
+        let handle = SingleThreadBattleActor::spawn_default(store, kernel)
+            .map_err(|e| e.0)
+            .expect("actor spawns");
+        let mut rx = handle.subscribe();
+
+        // Inject a store write failure and verify neither cache nor broadcast updates.
+        store_state.lock().expect("lock poisoned").fail_next_append = true;
+        let refused = handle
+            .submit_command(BattleCommand::SubmitAction {
+                match_id: 7,
+                actor: 1,
+                action: PlyAction::Pass,
+            })
+            .await;
+        assert!(matches!(refused, ServerEnvelope::Refusal { .. }));
+        assert!(handle.latest_snapshot(7).await.is_none());
+        assert!(rx.try_recv().is_err());
+
+        // Submit 16 successful commands and confirm periodic snapshot fires at seq 16.
+        for i in 0..SNAPSHOT_INTERVAL {
+            let env = handle
+                .submit_command(BattleCommand::TickTimeout {
+                    match_id: 7,
+                    now_ms: 1_000 + i,
+                })
+                .await;
+            assert!(matches!(env, ServerEnvelope::Snapshot { .. }));
+            let broadcast_env = rx.recv().await.expect("broadcast snapshot");
+            assert_eq!(env, broadcast_env);
+        }
+
+        let st = store_state.lock().expect("lock poisoned");
+        assert_eq!(st.events.len(), SNAPSHOT_INTERVAL as usize);
+        assert_eq!(st.snapshot_saves, vec![(7, SNAPSHOT_INTERVAL)]);
+        assert_eq!(
+            st.op_log.last().copied(),
+            Some("save_snapshot"),
+            "periodic snapshot must follow append_event"
+        );
+        // Verify commit ordering on first failed + first successful step: step -> append_event.
+        assert_eq!(&st.op_log[0..4], &["step", "append_event", "step", "append_event"]);
+        drop(st);
+
+        let cached = handle.latest_snapshot(7).await.expect("snapshot cached");
+        assert_eq!(cached.match_id, 7);
+        assert_eq!(cached.seq, SNAPSHOT_INTERVAL + 1);
+    }
+
+    #[tokio::test]
+    async fn sync_since_recovers_snapshot_and_replays_subsequent_events() {
+        let store = MockStore::default();
+        let store_state = Arc::clone(&store.state);
+
+        // Pre-populate store with a snapshot at seq 1 and events 1..=3 (simulating restart).
+        let snap1 = sample_snapshot(42, 1);
+        let snap1_cbor = encode_cbor(&snap1).expect("encode snap1");
+        let cmd1_cbor = encode_cbor(&BattleCommand::SubmitAction {
+            match_id: 42,
+            actor: 1,
+            action: PlyAction::Pass,
+        })
+        .expect("encode cmd1");
+        let cmd2_cbor = encode_cbor(&BattleCommand::TickTimeout {
+            match_id: 42,
+            now_ms: 2_000,
+        })
+        .expect("encode cmd2");
+        let cmd3_cbor = encode_cbor(&BattleCommand::TickTimeout {
+            match_id: 42,
+            now_ms: 3_000,
+        })
+        .expect("encode cmd3");
+
+        {
+            let mut st = store_state.lock().expect("lock poisoned");
+            st.snapshots.insert(
+                42,
+                StoredSnapshot {
+                    match_id: 42,
+                    seq: 1,
+                    state_cbor: snap1_cbor,
+                },
+            );
+            st.events.push(StoredEvent {
+                seq: 1,
+                match_id: 42,
+                wall_ts_ms: 1_000,
+                payload_cbor: cmd1_cbor,
+            });
+            st.events.push(StoredEvent {
+                seq: 2,
+                match_id: 42,
+                wall_ts_ms: 2_000,
+                payload_cbor: cmd2_cbor,
+            });
+            st.events.push(StoredEvent {
+                seq: 3,
+                match_id: 42,
+                wall_ts_ms: 3_000,
+                payload_cbor: cmd3_cbor,
+            });
+        }
+
+        let kernel = MockKernel::new(true);
+        let replay_called = Arc::clone(&kernel.replay_called);
+        let handle = SingleThreadBattleActor::spawn_default(store, kernel)
+            .map_err(|e| e.0)
+            .expect("actor spawns");
+
+        let synced = handle
+            .submit_command(BattleCommand::SyncSince {
+                match_id: 42,
+                since_seq: 1,
+            })
+            .await;
+        assert!(replay_called.load(Ordering::SeqCst));
+        assert_eq!(
+            synced,
+            ServerEnvelope::Snapshot {
+                view: sample_snapshot(42, 3),
+            }
+        );
+
+        // Snapshot is now cached; subsequent SyncSince serves directly from cache.
+        replay_called.store(false, Ordering::SeqCst);
+        let cached = handle
+            .submit_command(BattleCommand::SyncSince {
+                match_id: 42,
+                since_seq: 0,
+            })
+            .await;
+        assert!(!replay_called.load(Ordering::SeqCst));
+        assert_eq!(cached, synced);
+
+        // Unknown match returns refusal.
+        let missing = handle
+            .submit_command(BattleCommand::SyncSince {
+                match_id: 999,
+                since_seq: 0,
+            })
+            .await;
+        assert!(matches!(missing, ServerEnvelope::Refusal { .. }));
+    }
+}

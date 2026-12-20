@@ -73,7 +73,30 @@ New `INV-*` clauses are added atomically with each wave so every declared
 - **INV-CORE-01** (`machine-clause`, rung: `Proof`):
   Every effectful transition of `Equanimity.Machine.Chart.step` strictly decreases `MachineState.rank`, guaranteeing finite zero-fuel CLI termination.
 
-## 4. Domain Assumptions (`D` — External Boundaries)
+## 4. Action Queue, World Gen, Stronghold, Contracts & Agent Market (Wave 3A)
+
+- **INV-BQ-01** (`machine-clause`, rung: `Proof`):
+  `Battle.Queue.sortQueue` preserves exact membership/length and produces a sorted `Pairwise leKey` action queue in `(weight, 255 - fieldPrimaryComp, squadSlot, side, unitId)` order.
+- **INV-BQ-02** (`machine-clause`, rung: `Proof`):
+  `Battle.Queue.removeUnit` and `replaceWithMount` guarantee removed dead units and mounted riders never remain in the action queue.
+- **INV-GEN-01** (`machine-clause`, rung: `Proof`):
+  `World.Gen.generateFieldTiles` emits exactly `217` tiles whose generated compositions all have primary element matching their quadrant.
+- **INV-GEN-02** (`machine-clause`, rung: `Proof`):
+  `World.Gen.generateWorld` balances field counts equally across all four `EFWI` quadrants.
+- **INV-STR-01** (`machine-clause`, rung: `Proof`):
+  `World.Stronghold.Silo.withdrawWithTransmute` never creates elemental mass (`produced.weight + remaining.weight ≤ stock.weight`).
+- **INV-STR-02** (`machine-clause`, rung: `Proof`):
+  `World.Stronghold.feedScients` never increases silo weight and never fabricates units outside the input garrison.
+- **INV-CTR-01** (`machine-clause`, rung: `Proof`):
+  `Contracts.validateProposal` rejects world participants and any contract touching defending squad units.
+- **INV-CTR-02** (`machine-clause`, rung: `Proof`):
+  `Contracts.requestBreak` rejects breaking an active contract before at least one game day has elapsed.
+- **INV-AGT-01** (`machine-clause`, rung: `Proof`):
+  `Agents.buyAgent` conserves stones across buyer, seller, and overflow while transferring ownership and resetting run/listing state.
+- **INV-AGT-02** (`machine-clause`, rung: `Proof`):
+  `Agents.billHostedAgentDay` halts any running world-hosted agent cleanly without mutating the silo when stones are insufficient.
+
+## 5. Domain Assumptions (`D` — External Boundaries)
 
 - **DA-SQLITE-01** (`domain-assumption`, boundary: `SQLite`):
   SQLite WAL mode commits each single-actor event transaction atomically and durably before the Rust shell publishes the new immutable snapshot.
