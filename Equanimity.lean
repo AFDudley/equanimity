@@ -4,5 +4,10 @@ import Equanimity.Algebra
 import Equanimity.Hex
 import Equanimity.Cbor
 import Equanimity.Wire.Schema
+import Equanimity.Wire.Codec
 import Equanimity.Clock
 import Equanimity.Cli
+import Equanimity.Units
+import Equanimity.Transmuter
+import Equanimity.Battle.Targeting
+import Equanimity.Machine.Chart

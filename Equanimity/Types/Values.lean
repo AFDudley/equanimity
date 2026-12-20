@@ -75,7 +75,7 @@ def parse (s : String) : Except String NonEmptyText :=
 def ofLiteral (s : String) (h : s ≠ "" := by decide) : NonEmptyText :=
   ⟨s, h⟩
 
-private theorem append_left_ne_empty (pfx s : String) (h : pfx ≠ "") : pfx ++ s ≠ "" := by
+theorem append_left_ne_empty (pfx s : String) (h : pfx ≠ "") : pfx ++ s ≠ "" := by
   intro heq
   have hsz := congrArg String.utf8ByteSize heq
   simp [String.utf8ByteSize_append] at hsz

@@ -1,6 +1,6 @@
 name = "equanimity"
 version = "0.2.0"
-defaultTargets = ["Equanimity"]
+defaultTargets = ["Equanimity", "EquanimityEmitter", "equanimity"]
 enableArtifactCache = true
 restoreAllArtifacts = true
 
@@ -9,8 +9,19 @@ autoImplicit = false
 relaxedAutoImplicit = false
 warningAsError = true
 
+[exophial]
+shellLib = "EquanimityShell"
+emitterLibs = ["EquanimityEmitter"]
+
 [[lean_lib]]
 name = "Equanimity"
 
 [[lean_lib]]
 name = "EquanimityEmitter"
+
+[[lean_lib]]
+name = "EquanimityShell"
+
+[[lean_exe]]
+name = "equanimity"
+root = "Main"
