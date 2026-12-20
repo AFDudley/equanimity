@@ -1091,12 +1091,16 @@ export class PixiJuiceDispatcher implements JuiceDispatcher {
       const endAngle = startAngle + sweep * Math.min(1, 0.35 + eased * 0.85);
       const radius = s.radius * (0.85 + eased * 0.25);
 
+      const arcStartX = s.x + radius * Math.cos(startAngle);
+      const arcStartY = s.y + radius * Math.sin(startAngle);
+      g.moveTo(arcStartX, arcStartY);
       g.arc(s.x, s.y, radius, startAngle, endAngle).stroke({
         color: s.glowColor,
         width: Math.max(2, 13 * (1 - t * 0.72)),
         alpha: alpha * 0.55,
         cap: "round",
       });
+      g.moveTo(arcStartX, arcStartY);
       g.arc(s.x, s.y, radius, startAngle, endAngle).stroke({
         color: s.color,
         width: Math.max(1.2, 5.5 * (1 - t * 0.65)),

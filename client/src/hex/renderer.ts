@@ -737,6 +737,10 @@ export class PixiHexSurface implements BattleHexSurface {
     g.circle(center.x, center.y, ringR);
     g.stroke({ color: 0x0b1017, width: 4.4, alpha: 0.85 });
     if (hpRatio > 0) {
+      g.moveTo(
+        center.x + ringR * Math.cos(startAngle),
+        center.y + ringR * Math.sin(startAngle),
+      );
       g.arc(center.x, center.y, ringR, startAngle, startAngle + Math.PI * 2 * hpRatio);
       g.stroke({ color: hpRatioColor(hpRatio), width: 2.6, cap: "round", alpha: 0.98 });
     }
