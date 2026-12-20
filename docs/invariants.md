@@ -96,7 +96,28 @@ New `INV-*` clauses are added atomically with each wave so every declared
 - **INV-AGT-02** (`machine-clause`, rung: `Proof`):
   `Agents.billHostedAgentDay` halts any running world-hosted agent cleanly without mutating the silo when stones are insufficient.
 
-## 5. Domain Assumptions (`D` — External Boundaries)
+## 5. Binary Tactics Reducer, Ecology, Visibility & Field Lifecycle (Wave 3B)
+
+- **INV-BT-01** (`machine-clause`, rung: `Proof`):
+  `Battle.Step.BattleState.step` rejects actions on ended battles (`battleAlreadyEnded`) and rejects duplicate movement within the same 2-action ply (`duplicateActionInPly`).
+- **INV-BT-02** (`machine-clause`, rung: `Proof`):
+  Reaching the 8th consecutive passed action in `BattleState.step` is proved to terminate the battle (`outcome ≠ .inProgress`).
+- **INV-BT-03** (`machine-clause`, rung: `Proof`):
+  `BattleState.toSnapshotView` preserves `matchId` and pins every emitted snapshot to the authoritative `btSchemaHash`.
+- **INV-ECO-01** (`machine-clause`, rung: `Proof`):
+  `World.Ecology.grazeOne` refuses stones whose primary element is the Nescient's opposite element (`refusedOpposite`).
+- **INV-ECO-02** (`machine-clause`, rung: `Proof`):
+  `World.Ecology.tickEcology` enforces stronghold capacity (`updated.nescients.length ≤ capacity`) while conserving total Nescient count across stayed and migrated populations.
+- **INV-VIS-01** (`machine-clause`, rung: `Proof`):
+  `World.Visibility.computeFieldVisibility` always grants `fullDetail` on every field owned by the viewer.
+- **INV-VIS-02** (`machine-clause`, rung: `Proof`):
+  Fields recorded in `historicallySeenFields` never revert to `hidden`, and visibility lattice join is commutative.
+- **INV-FLD-01** (`machine-clause`, rung: `Proof`):
+  `World.Field.AttackerQueue.enqueue` rejects peace-treaty blocks, self-attacks, and full queues (`cap = 6`), preserving exact queue length bounds.
+- **INV-FLD-02** (`machine-clause`, rung: `Proof`):
+  `World.Field.replantExpiredCrop` strictly conserves elemental weight when auto-replanting unharvested crops after one game year.
+
+## 6. Domain Assumptions (`D` — External Boundaries)
 
 - **DA-SQLITE-01** (`domain-assumption`, boundary: `SQLite`):
   SQLite WAL mode commits each single-actor event transaction atomically and durably before the Rust shell publishes the new immutable snapshot.
