@@ -164,7 +164,9 @@ export class PixiHexSurface implements BattleHexSurface {
     this.viewportWidth = Math.max(1, this.host.clientWidth || window.innerWidth || 800);
     this.viewportHeight = Math.max(1, this.host.clientHeight || window.innerHeight || 600);
 
-    this.initPromise = this.initialize();
+    this.initPromise = this.initialize().catch((err: unknown) => {
+      console.error("[Equanimity] PixiJS initialization failed:", err);
+    });
   }
 
   /** Resolves once the PixiJS v8 WebGL/WebGPU renderer and canvas have mounted. */
@@ -308,7 +310,6 @@ export class PixiHexSurface implements BattleHexSurface {
       antialias: true,
       autoDensity: true,
       resolution,
-      preference: "webgl",
     });
 
     if (this.destroyed) {
@@ -350,11 +351,32 @@ export class PixiHexSurface implements BattleHexSurface {
     if (this.snapshot !== null) {
       this.redrawTiles(this.snapshot);
       this.redrawUnits(this.snapshot);
+    } else {
+      this.drawEmptyLattice();
     }
     this.redrawHighlightKind("sextant");
     this.redrawHighlightKind("move");
     this.redrawHighlightKind("attack");
     this.redrawOverlay();
+  }
+
+  private drawEmptyLattice(): void {
+    const g = this.tileGraphics;
+    g.clear();
+    const outerR = this.hexSize * 0.965;
+    for (let x = -8; x <= 8; x++) {
+      for (let z = -8; z <= 8; z++) {
+        const y = -x - z;
+        if (Math.max(Math.abs(x), Math.abs(y), Math.abs(z)) > 8) {
+          continue;
+        }
+        const center = hexToPixel({ x, y, z }, this.hexSize);
+        const outer = hexCornerPoints(center.x, center.y, outerR);
+        g.poly([outer[0], outer[1], outer[2], outer[3], outer[4], outer[5]]);
+        g.fill({ color: 0x1a2230, alpha: 0.92 });
+        g.stroke({ color: 0x384963, width: 1.4, alpha: 0.95 });
+      }
+    }
   }
 
   private attachInputListeners(canvas: HTMLCanvasElement): void {
@@ -574,7 +596,7 @@ export class PixiHexSurface implements BattleHexSurface {
       // Base hex silhouette.
       g.poly([outer[0], outer[1], outer[2], outer[3], outer[4], outer[5]]);
       g.fill({ color: baseColor });
-      g.stroke({ color: darkenColor(baseColor, 0.55), width: 1.4, alpha: 0.95 });
+      g.stroke({ color: lightenColor(baseColor, 0.22), width: 1.5, alpha: 0.72 });
 
       // Beveled crystalline edge facets (lit upper-left, shaded lower-right).
       const facetAlpha = 0.22 + density * 0.34;

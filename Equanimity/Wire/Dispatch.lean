@@ -92,12 +92,27 @@ private def placeScient
 
 /-! ## 2. Deterministic Initial Battle State -/
 
+private def elemClamp (n : Nat) : ElemVal :=
+  if h : n ≤ maxElemVal then ElemVal.ofProof n h
+  else ElemVal.ofProof maxElemVal (by decide)
+
+private def demoTileComp (h : HexCube) : Stone :=
+  let ax := h.x.val.natAbs
+  let ay := h.y.val.natAbs
+  let az := h.z.val.natAbs
+  let ring := max ax (max ay az)
+  let base := 18 + (8 - ring) * 6
+  let e := base + (if h.x.val ≤ 0 then 28 else 8) + ((ax * 7 + az * 3) % 16)
+  let f := base + (if h.z.val ≥ 0 then 24 else 6) + ((ay * 5 + ax * 3) % 14)
+  let w := base + (if h.x.val ≥ 0 then 26 else 6) + ((az * 7 + ay * 3) % 14)
+  let i := base + (if h.z.val ≤ 0 then 24 else 8) + ((ax * 3 + ay * 7) % 14)
+  { earth := elemClamp e
+    fire  := elemClamp f
+    wind  := elemClamp w
+    ice   := elemClamp i }
+
 private def demoTiles : List BattleTile :=
-  [ { pos := mkHex (-3)   3   0,  comp := mkStone 30 10  0  5 }
-  , { pos := mkHex (-3)   2   1,  comp := mkStone 10 30  5  0 }
-  , { pos := mkHex   0    0   0,  comp := mkStone 20 20 20 20 }
-  , { pos := mkHex   3  (-3)  0,  comp := mkStone  0  5 30 10 }
-  , { pos := mkHex   3  (-2) (-1), comp := mkStone  5  0 10 30 } ]
+  allFieldHexes.map (fun h => { pos := h, comp := demoTileComp h })
 
 private def demoUnits : List PlacedUnit :=
   let atkEarth : Scient :=
