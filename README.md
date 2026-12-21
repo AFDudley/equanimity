@@ -9,3 +9,4 @@ Deterministic world-building strategy and squad-based hex tactics (Binary Tactic
 - **Wire emitter (`EquanimityEmitter`):** Emits hash-verified `equanimity_wire.rs` and `equanimity_wire.ts` from `Equanimity.Wire.Schema`.
 - **Server (`server/`):** Rust `axum` + `tokio` + `rusqlite` WAL actor calling compiled `libequanimity.so`.
 - **Client (`client/`):** TypeScript WebGL/PixiJS client wrapped in Capacitor for Android and iOS.
+- **Graphics, 3D Assets & UE 5.9 Browser Client:** [docs/graphics-and-art-direction.md](docs/graphics-and-art-direction.md) (locked art direction, canonical 12-unit + 3-weapon + 15-hex-tile roster, lookdev findings, machine inventory) and [docs/ue5-browser-graphics-plan.md](docs/ue5-browser-graphics-plan.md) (UE 5.9 WebAssembly/WebGPU build & integration plan).
