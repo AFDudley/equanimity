@@ -8,62 +8,60 @@ For the full engine & browser implementation roadmap, see [`ue5-browser-graphics
 
 ## 1. Locked Art Direction & Visual Synthesis
 
-Equanimity is built on the **PERMITTED // RIXIM Design System (`v1.0.0`)** (`/Users/rix/.gemini/antigravity/scratch/rixim-design-system/DESIGN_SYSTEM.md`), resolving the tension between stark architectural minimalism and living tactical-game richness via a three-layer split:
+Equanimity is built on the **PERMITTED // RIXIM Design System (`v1.0.0`)** (`AFDudley/design-system/DESIGN_SYSTEM.md`), fusing **Andy Gilmore × Jessica Eaton × James Turrell × Oskar Schlemmer × Mœbius** into a single cohesive 3D optical-monolith visual core (prototyped and locked in `AFDudley/equanimity_art/hex_3d.html` and `scient_studio.html`):
 
-1. **Playable Foreground — Units & Tile Top Faces (`SUPERHOT` × `Rez` × `Final Fantasy Tactics` / `Ogre Battle` × `Into the Breach` × `SNKRX` / `hustle`):**
-   - Strict *Yohji Yamamoto / Sol LeWitt / The Designers Republic* restraint.
-   - **60/40 Neutral Mesh Split:** ~60% matte obsidian/slate armor core + ~35% gallery-chalk dyeable cloth/stone plates + ~5% full-bright Signal CRT emissive apertures, faceplate icon borders, and weapon cores.
-   - One neutral rigged mesh per archetype dynamically tinted in-engine to all 4 elements via `MI_Unit_6040`.
-2. **Magic & Ability VFX (`Andy Gilmore × Chris Bachalo × Rez × James Turrell × Jessica Eaton × Mr Div × dvdp × Tron`):**
-   - **Andy Gilmore**, **Mr Div**, **dvdp**, **Jessica Eaton**, and **Rez** form the mathematical radial/hexagonal geometric sigil and optical wireframe chassis (anchored by the 5 exact 2013 `game_look.md` Tumblr posts: `#1154` hypocycloid rosette, `#1243` stepped 4-element ribbon, `#1276` 19-hex wireframe lattice, `#1308` hex-cube lattice, `#1502` monochrome triangle tessellation).
-   - **James Turrell** informs volumetric light apertures and atmospheric field gradients.
-   - **Chris Bachalo**'s dense kinetic micro-detail (crackling shard clusters, orbiting glyphs, stylized energy curls) swarms along the sigil edges and impact bursts.
-3. **Biomes, Hex Cutaways & Backgrounds (`Mœbius × Geof Darrow`):**
-   - **Mœbius** establishes serene alien-pastoral horizons, crystalline monoliths, and calm negative space.
-   - **Geof Darrow**'s obsessive micro-worldbuilding (geological strata, conduits, overgrown mechanical relics, tiny architectural detail) lives inside hex side-walls, ruins, and background panoramas without polluting top-face unit legibility.
+1. **Additive Optical 217-Hex Terrain (`Jessica Eaton × Andy Gilmore`):**
+   - **Height = Stone Weight:** Every hex prism's vertical height scales directly with `stoneWeight = E + F + W + I` (`0..1020`).
+   - **4-Plate Additive Stacking (`E + F + W + I → White 1020`):** Four offset hexagonal chromatic plates (`Earth` Ochre, `Fire` Magenta-Red, `Wind` Mint-Emerald, `Ice` Cyan-Blue) stack additively so maximum balanced weight converges cleanly to luminous **White 1020** with 6-slice pinwheel faceting and crisp hairlines.
+   - **Dark Hex-Tiled Planetary Globe Horizon (`R = 54`):** The active 217-hex arena sits as a lit tectonic cap on the pole of the full Equanimity globe — tessellated seamlessly at 1:1 scale with dark obsidian hex tiles curving into a Turrell/Mœbius Rayleigh atmospheric limb, cosmic starfield, and visible geometric Solar Orb.
+   - **Unified World Sun Rig:** A single shared `uSunDir / uSunCol / uSkyCol` drives the sky Solar Orb, curved globe illumination, hex top specular & side cliffs, directional unit cast shadows (`-uSunDir.xz`), and real occupied-tile upward elemental bounce light (`uTileBounce`) onto the units above.
+2. **Architectural Monolith-Avatars (`monolith_v1` — Closed 3-Zone Schema):**
+   - Replaced organic/humanoid low-poly blobs with purpose-built architectural Bauhaus/Schlemmer chess monoliths generated deterministically by `equanimity_art/tools/build_monolith_avatars.py` and `build_monolith_nescients.py`.
+   - **Zone 0 (`SolidShell`):** Matte obsidian/basalt mantle, cowl, and fixed hexagonal pedestal — pops crisply even on blazing **White 1020** peaks.
+   - **Zone 1 (`EmissiveCore`):** Translucent faceted Eaton crystal hearth glowing through open clefts, ribs, and rear split-mantle spine.
+   - **Zone 2 (`WeaponCrown`):** Full-bright emissive visor & iconic weapon glyph (`◆` Sword, `⌃` Bow, `◎` Glove, `⦵` Wand).
+   - **Structural Invariants:** Canonical `(0, 0)` XZ plinth pivot (asymmetric weapons never shift a unit off-hex), explicit binary rigid-part flag (`aCol.g = 0` fixed pedestal, `1` rigid floating figure — zero cloak stretching), Female (`▲` flared hip-mantle) vs. Male (`▼` broad V-taper shoulders) silhouette polarity, rear split twin-mantle color legibility, and matching left-hand floating focus crystal on Sword & Wand.
+3. **3-Layer Distance Figure-Ground Separation & Hardware Retro Resolve:**
+   - Watertight position-averaged smooth-normal pixel-constant inverted-hull silhouette rim + occupied-tile dark directional shadow moat & elemental beacon ring + far-zoom terrain luminance roll-off (`1.0 → 0.74`).
+   - **Approved Render Modes (live-switchable):** `Off (Full HD)`, **`N64 240p`** (`RGB555` + SGI `4×4` Magic-Square dither + VI 3-tap soft AA + Smooth XLU), and **`SNES BX3D`** (`224p` & Mode-5 `HiRes 288p` — contrast-preserving sharp `2×2` peak pick, per-`8×8`-tile `BGR555` 4bpp ramp, `30°` discrete camera yaw snap, zero VI blur).
 
 ### Locked `01 · SIGNAL CRT` Elemental Palette
 
-| Element | Hex Stone / Mineral | Emissive Signal | Unit Cloth / Matte |
+| Element | Hex Additive Plate | Emissive Signal | Unit Crystal Core |
 |---|---|---|---|
-| **Earth** *(Solar Ochre)* | `#7A5218` | `#FF9E1B` | `#C87414` |
-| **Fire** *(Akira Vermilion)* | `#7A1216` / `#14161B` | `#FF2A2A` | `#B81D1D` |
-| **Wind** *(Phosphor Mint)* | `#126639` (+ Chalk `#EAE8E1`) | `#39FF88` | `#18A858` |
-| **Ice** *(CRT Cyan)* | `#0A5E73` | `#00E5FF` | `#0E8FB8` |
-| **Void / Architecture** | `#050507`, `#0C0D10`, `#14161B`, `#1E2128`, `#474B52` | — | — |
+| **Earth** *(Solar Ochre)* | `#7A5218` | `#FF9E1B` | `[1.00, 0.78, 0.16]` |
+| **Fire** *(Akira Magenta-Red)* | `#7A1216` / `#750A4D` | `#FF2A2A` / `#FF338A` | `[1.00, 0.20, 0.54]` |
+| **Wind** *(Phosphor Mint)* | `#126639` | `#39FF88` | `[0.18, 0.96, 0.62]` |
+| **Ice** *(CRT Cyan)* | `#0A5E73` | `#00E5FF` | `[0.14, 0.80, 1.00]` |
+| **Void / Architecture** | `#050507`, `#0C0D10`, `#14161B`, `#1E2128` | — | Obsidian Shell |
 
 ---
 
-## 2. Completed Canonical 3D Asset Roster
+## 2. Completed Canonical 3D Asset Roster (`monolith_v1`)
 
-All **12 character/mount models**, **3 weapon props**, and **15 Signal CRT hex tiles** have been generated, reconstructed, rigged, and visually verified.
+All **8 Scients**, **4 Large-Hexagon Nescients**, and the shared **`nescient_pad`** (`13` deterministic meshes, `~218 KB` total `.glb` / `~342 KB` `.fmesh`) are built, verified on the 217-hex board, and anchored 1-to-1 to Lean 4 geometry.
 
-### 2.1 Scients (8 Rigged Archetypes — 4 Weapons × Female/Male)
-Monumental weapon-icon faceplates with **zero external floating halos**, illuminated eye/face apertures, and lit icon borders:
+### 2.1 Scients (8 Architectural Monoliths — 4 Weapons × Female/Male)
+Generated by `equanimity_art/tools/build_monolith_avatars.py` (`01_sword_female`..`08_wand_male`):
 
-| Weapon | Class | Hood | Faceplate Icon | Gender Read | Rig Status (`kelce`) |
-|---|---|---|---|---|---|
-| **`◆` Sword** | Physical · Melee | Unhooded | Giant Vertical Diamond | V-slot (F) / bar visor (M) | `01_sword_female`, `02_sword_male` — rigged (`29–47` bones), cleaned |
-| **`⌃` Bow** | Physical · Ranged | Unhooded | Swept Twin-Fin Chevron | V-slot (F) / bar visor (M) | `03_bow_female`, `04_bow_male` — rigged, cape weight fix applied in animation pass |
-| **`◎` Glove (Touch)** | Magic · Melee | Hooded | Two Clean Concentric Circles + Lit Round Core | Hooded silhouette + glowing gauntlets (**no prop**) | `05_glove_female`, `06_glove_male` — rigged, boot-floor plane cleaned |
-| **`⦵` Wand** | Magic · Ranged | Hooded | Faceplate Halo Ring + Lit Horizontal Cross-Slot | Hooded silhouette, raised upright wand hold | `07_wand_female`, `08_wand_male` — rigged, boot-floor plane cleaned |
+| Weapon | Class | Top-Down / 3/4 Read | Gender Polarity | Off-Hand |
+|---|---|---|---|---|
+| **`◆` Sword** | Physical · Melee | Canted `32°` diagonal blade + upward `◆` crown ridge | `▲` Flared hip-mantle (F) / `▼` V-taper pauldrons (M) | Floating left focus crystal |
+| **`⌃` Bow** | Physical · Ranged | `56°`-canted recurve tension arc + drawn crystal arrow | `▲` Flared hip-mantle (F) / `▼` V-taper pauldrons (M) | Integrated bow draw |
+| **`◎` Glove (Touch)** | Magic · Melee | `52°`-tilted Schlemmer orbiting gauntlet rings + `◎` crown inlay | `▲` Flared hip-mantle (F) / `▼` V-taper pauldrons (M) | Symmetric twin rings |
+| **`⦵` Wand** | Magic · Ranged | Horizontal `⦵` crown bar + raised upright scepter rings | `▲` Flared hip-mantle (F) / `▼` V-taper pauldrons (M) | Floating left focus crystal |
 
-### 2.2 Nescients (4 Rigged Plinth-Free Elemental Mounts)
-- **`09_earth_bear`** — Armored Stone Bear (5/5 claws, 31 bones)
-- **`10_fire_panther`** — Armored Obsidian Panther (4/4 claws, 25 bones + tail)
-- **`11_wind_emu`** — Flightless Armored Emu (3 toes, 2-legged, 27 bones)
-- **`12_ice_stag`** — Armored Arctic Stag (2-part cloven hooves, 26 bones)
+### 2.2 Nescients (4 Monumental Large-Hexagon Colossus-Mounts — 4-Hex Footprint)
+Generated by `equanimity_art/tools/build_monolith_nescients.py` and anchored 1-to-1 to Lean's proved `Equanimity.Hex.nescientFootprint` (`Equanimity/Hex.lean` — 4-hex diamond `head / left / right / tail` + closed 6-direction compass `N | NE | SE | S | SW | NW`). Each spans `R ≈ 1.75` over 4 individual grounded `nescient_pad` anchors planted flush at each tile's stone-weight height, with a recessed dorsal hexagonal rider dock for `BattleUnit.mounted`:
 
-### 2.3 Sculpted Weapon Props (3 Static `.glb`s, Scaled to Scient Height `H`)
-- **`weapon_01_sword`** (`~0.60H`, right hand)
-- **`weapon_02_bow`** (`~0.68H`, left hand)
-- **`weapon_03_wand`** (`~0.42H`, right hand raised upright at chest/shoulder height)
-- *(Glove / Touch uses glowing gauntlets directly on the character mesh — no external prop.)*
+- **`09_earth_bear`** (`Avalanche` / `Magma`) — Stepped 6-Wedge Obsidian Hex Ziggurat + blunt prow (`668 tris`, `saddleY = 1.54`)
+- **`10_fire_panther`** (`Firestorm` / `Forestfire`) — Split-Hex Stealth Blade-Prism + twin forward fang-chevrons (`560 tris`, `saddleY = 1.26`)
+- **`11_wind_hawk`** (`Blizzard` / `Pyrocumulus`) — Concentric Hovering Hex Aero-Disc + spear-chevron prow (`622 tris`, `saddleY = 1.34`)
+- **`12_ice_stag`** (`Icestorm` / `Permafrost`) — Open-Ribbed 6-Pillar Crystal Hex Reliquary + branching spire-crown (`876 tris`, `saddleY = 1.52`)
+- **`nescient_pad`** — Shared 60-tri grounded per-hex anchor-pad planted at each occupied tile's exact height.
 
-### 2.4 Hex Tiles & Remaining `required_assets.md` Objects
-- **15 Pointy-Top Hex Tiles (DONE):** 5 elements × 3 variants (Earth, Fire, Wind, Ice, Void) locked to exact `01 · SIGNAL CRT` mineral/emissive swatches (`08_hex_tiles_signal_crt_sheet.png` + 3D `.glb` meshes on `kelce`).
-- **Nescients (`required_assets.md` rules):** 4-tile footprint, rideable by Scients, Female/Male + 8 primary/secondary attack archetypes (`Avalanche`, `Blizzard`, `Firestorm`, `Forestfire`, `Icestorm`, `Magma`, `Permafrost`, `Pyrocumulus`) mapped across `Ranged`, `DOT`, `AOE`, `Full`.
-- **Remaining Base Objects (`TODO`):** **Stones** (elemental pickups on tiles), **Bags** (carried by Scients/Nescients), and **Stronghold + 5 Combined Structures** (`Stronghold`, `Home`, `Stable`, `Farm`, `Armory`, combined `Silo+Pump` — composition-invariant brutalist monoliths).
+### 2.3 Remaining Base Objects (`TODO`)
+- **Stones** (elemental pickups on tiles), **Bags** (carried by Scients/Nescients), and **Stronghold + 5 Combined Structures** (`Stronghold`, `Home`, `Stable`, `Farm`, `Armory`, combined `Silo+Pump` — composition-invariant brutalist monoliths in the same `monolith_v1` grammar).
 
 ### 2.5 Legacy Drive Specs & 6-Screen Map (`equanimity-art/`)
 All 2012–2015 Google Drive graphics specs and hand-drawn `aequalis_wireframes` (`p1`–`p6` + `screen_layout_2012.pdf`) plus the 2014 Docker 217-hex battlefield reference are consolidated in `/Users/rix/.gemini/antigravity/scratch/equanimity-art/` (live hub: `http://127.0.0.1:8767/equanimity-art/workbench.html`):
@@ -80,10 +78,11 @@ All 2012–2015 Google Drive graphics specs and hand-drawn `aequalis_wireframes`
 
 | Direction | Status | Notes |
 |---|---|---|
-| **Clean Full-Res 3D** (`clean-3d.html`) | **ADOPTED (UE 5.9 Primary)** | Crisp real-time PBR lighting, `+14°` head tilt, `27°` tactical camera angle, illuminated faceplate rims so weapon icons read cleanly from tactical distance. |
-| **Hard-Edge Aliased 32-Bit RGB** (`aliased-32bit.html`, `unified-32bit.html`) | **VALIDATED 2D FALLBACK** | Smooth PBR rendered cleanly then downsampled with `BOX` RGB + binary alpha edge (`64px`/`80px`) — zero toon shader, zero outlines, zero Bayer dither. |
-| **Blender Bayer/AgX Post-Process & Toon+Outline Filters** (`lookdev/`, `lookdev_v2/`, `itb.html`) | **REJECTED** | Looked like noisy post-processed 3D filters rather than authentic pixel art or clean 3D. Do not repeat. |
-| **Gaussian Splats / Ink Studio** (`ink-studio.html`) | **REJECTED** | Blurry/soupy off the hero angle + slow CPU SDF baking — unsuitable for multi-angle tactical hex clarity. |
+| **Architectural Monolith-Avatars (`monolith_v1`) + Additive Eaton 217-Hex + Dark Hex Globe** (`hex_3d.html`, `scient_studio.html`) | **ADOPTED (Primary Visual Core)** | Closed 3-zone obsidian/crystal/crown geometry, unified world sun + directional shadows + real tile bounce, 3-layer distance figure-ground separation, seamless 1:1 dark hex planetary globe horizon. |
+| **N64 `240p` RDP/VI & SNES BX3D (`224p` / Mode-5 `288p` HiRes)** | **ADOPTED (Switchable Hardware Resolve Modes)** | Authentic `RGB555` + SGI `4×4` Magic-Square dither + VI 3-tap soft AA (N64) and sharp `2×2` peak-pick + per-`8×8`-tile `BGR555` + `30°` yaw snap (SNES BX3D) selectable alongside `Off (Full HD)`. |
+| **32-Bit `4×4 BOX` Blur Pass** (`BOX_FS`) | **REJECTED & DELETED** | Muddied translucent crystals and bevels; replaced atomically by N64 RDP/VI and SNES BX3D modes. |
+| **Decimated Hunyuan3D Humanoids / Jointed Box-Robots / Literal Wide Quadrupeds** | **REJECTED & DELETED** | Blurred together at tactical zoom and failed 4-hex diamond facing clarity; replaced by `monolith_v1` chess monoliths and Large-Hexagon Colossus-Mounts. |
+| **Blender Bayer/AgX Post-Process & Gaussian Splats** | **REJECTED** | Noisy or soupy off-angle; do not repeat. |
 
 ---
 
@@ -102,6 +101,6 @@ All 2012–2015 Google Drive graphics specs and hand-drawn `aequalis_wireframes`
 
 ## 5. Immediate Next Steps
 
-1. **Review & Pull Distinct Weapon Animations + VFX:** Pull `/home/rix/equanimity-3d-canonical/clean_3d_weapons/renders/` from `kelce` (4 distinct weapon motions + Signal CRT VFX for Sword, Bow, Glove, Wand) onto a clean preview page.
-2. **Phase 0 — Boot Authoritative Server (`kelce`):** Run `./scripts/build_ffi.sh` and launch `equanimity-server` with `EQUANIMITY_DEV_BOT=1` on `:8080`; verify `/health` and WebSocket `Handshake` against `SCHEMA_HASH`.
-3. **Phase 1–5 — UE 5.9 Browser Client (WebAssembly + WebGPU):** Follow [`ue5-browser-graphics-plan.md`](./ue5-browser-graphics-plan.md) to build UE 5.9 (`5.9` source + `emsdk 6.0.10`), wire `UEquanimityNetSubsystem` to the Lean 4 wire protocol, import the 12 rigged units + 3 weapons + 15 hex tiles with `MI_Unit_6040`, and deploy behind COOP/COEP headers.
+1. **Phase 0 (DONE on `kelce`):** `equanimity-server` (`libequanimity.so` + Rust `axum`, `EQUANIMITY_DEV_BOT=1`) is live on `:8080` and verified against `SCHEMA_HASH = 64fb4661…`.
+2. **Phase 1 (DONE on `kelce`):** UE 5.9 Linux Editor (`/home/rix/UE59/Engine/Binaries/Linux/UnrealEditor`) + `emsdk 6.0.10` (`/home/rix/emsdk`) are built and ready.
+3. **Playable Vertical Slice (Next):** Wire the locked visual core (`hex_3d.html` 217-hex Eaton terrain + `monolith_v1` 8 Scients & 4 Large-Hexagon Nescients + dark hex globe horizon + N64/SNES BX3D resolve) directly to live `:8080` WebSocket matches (`Handshake` + click-to-move/target/mount + combat VFX) — either directly inside `client/` as the instant browser client or inside `ue5/EquanimityUE5/` (Phase 2–5 of [`ue5-browser-graphics-plan.md`](./ue5-browser-graphics-plan.md)).

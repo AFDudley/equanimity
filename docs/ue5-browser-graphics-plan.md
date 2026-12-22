@@ -55,31 +55,19 @@ Every unit uses a **60/40 split** (60% matte obsidian/slate armor core + 35% dye
 | **Ice** *(CRT Cyan)* | `#0A5E73` | `#0E8FB8` | `#00E5FF` | Slate `#1E2128` |
 | **Void** *(Unrendered / Low Weight)* | `#14161B` / `#1E2128` | — | `#474B52` *(bevels only)* | Concrete `#474B52` |
 
-### 2.2 Canonical 3D Asset Roster (12 Rigged Models + 3 Static Weapons)
-- **8 Scients (`1-hex`, compact ~4-head Set B proportions, Hunyuan3D + UniRig FBX):**
-  - **Physical (Unhooded Armor + 60/40 Cloak/Open Coat):**
-    - `01_sword_female`, `02_sword_male` — Vertical Diamond (`◆`) helmet
-    - `03_bow_female`, `04_bow_male` — Swept Twin-Fin Chevron (`⌃`) helmet
-  - **Magic (Hooded + 60/40 White Hood/Opposite-Buttoned Coat):**
-    - `05_glove_female`, `06_glove_male` — Two Clean Concentric Circles + Lit Core (`◎`) mask; **both gauntlets glow** (no held stick)
-    - `07_wand_female`, `08_wand_male` — Faceplate Halo + Lit Cross-Slot (`⦵`) mask (no external floating halo)
-- **4 Nescients (`4-hex`, plinth-free, digit-accurate, recessed dorsal saddle pad for Phase 2 mounting, Hunyuan3D + UniRig FBX):**
-  - `09_earth_bear` (`Avalanche` / `Magma`, quadruped, 5/5 claws)
-  - `10_fire_panther` (`Firestorm` / `Forestfire`, quadruped + tail, 4/4 claws)
-  - `11_wind_emu` (`Blizzard` / `Pyrocumulus`, flightless 2-legged bird, 3 forward toes, no wings)
-  - `12_ice_stag` (`Icestorm` / `Permafrost`, quadruped + antlers, 2-part cloven hooves)
-- **3 Static Weapon Props (Hunyuan3D `.glb`, socketed to hand bones, scaled to Scient height `H`):**
-  - `weapon_01_sword` (`~0.60 * H`, right hand) — diagonal overhead cleave + Akira crescent slash arc
-  - `weapon_02_bow` (`~0.68 * H`, left hand) — draw-to-cheek + energy arrow volley
-  - `weapon_03_wand` (`~0.42 * H`, right hand, raised upright at chest/shoulder height) — high charge + horizontal `sextantLine` wave sweep
-  - `glove` — raised open-palm stance + forward double-palm thrust + triple expanding concentric `◎` pulse rings
+### 2.2 Canonical 3D Asset Roster (`monolith_v1` — 13 Procedural Architectural `.glb` Meshes, `~218 KB` Total)
+Generated deterministically by `equanimity_art/tools/build_monolith_avatars.py` and `build_monolith_nescients.py` and staged in `kelce:/home/rix/equanimity-3d-canonical/lowpoly/monoliths_glb/`:
+- **Closed 3-Zone Vertex Schema (`monolith_v1`):** `Zone 0` SolidShell obsidian/basalt, `Zone 1` EmissiveCore translucent Eaton crystal, `Zone 2` WeaponCrown emissive visor & glyph; `aCol.g` binary rigid-hover mask (`0` fixed pedestal, `1` rigid floating figure); exact `(0, 0)` XZ plinth pivot.
+- **8 Scients (`1-hex`, `~200–450 tris` each):** `01_sword_female`..`08_wand_male` (Female `▲` flared hip-mantle vs. Male `▼` broad V-taper shoulders, rear split-mantle crystal spine, canted top-down weapon silhouettes, matching left focus crystal on Sword & Wand).
+- **4 Large-Hexagon Colossus-Mount Nescients (`4-hex` diamond `Equanimity.Hex.nescientFootprint`, `560–876 tris` each + shared 60-tri `nescient_pad`):**
+  - `09_earth_bear` (Stepped 6-Wedge Hex Ziggurat, `saddleY = 1.54`)
+  - `10_fire_panther` (Split-Hex Stealth Blade-Prism, `saddleY = 1.26`)
+  - `11_wind_hawk` (Concentric Hovering Hex Aero-Disc, `saddleY = 1.34`)
+  - `12_ice_stag` (Open-Ribbed 6-Pillar Crystal Hex Reliquary, `saddleY = 1.52`)
+- **Scene Environment & Post-Process:** Additive Eaton 217-hex terrain (`height = stoneWeight`, `E+F+W+I → White 1020`), unified world sun rig (`uSunDir` + directional shadows + real tile-to-unit upward bounce), ray-traced `R = 54` dark hex-tiled planetary globe horizon, 3-layer distance contrast separation, and optional `N64 240p` / `SNES BX3D` (`224p` & `288p` HiRes) resolve modes.
 
 ### 2.3 Pre-Import Rig & Mesh Hygiene
-Before importing FBXs into UE5 (automated via headless Blender script on `kelce`):
-1. Strip the thin residual boot-shadow floor plane on `05_glove_female` through `08_wand_male` (already validated in `lookdev/cleaned/`).
-2. Clamp lower cape/cloak vertex weights on `01_sword_female` and `03_bow_female` cleanly to spine/pelvis bones so cloaks never stretch during arm draws or swings.
-3. Verify normalized foot leaf bones (`Z >= 0`) and apply standard humanoid/quadruped bone renaming so UE5 IK Retargeting shares animation sets cleanly.
-4. Decimate raw Hunyuan3D meshes to clean WebGPU/Mobile budgets (`~6k–10k` tris per Scient, `~10k–15k` tris per Nescient, `~1.5k–3k` tris per weapon, `512px–1024px` packed textures) to keep Wasm download size lean.
+Because `monolith_v1` meshes are generated directly as clean low-poly watertight `.glb`s (`~218 KB` total for the entire roster), **zero Hunyuan3D decimation, boot-plane cleanup, or cape weight surgery is required** — Wasm `.pak` mesh payload stays under `0.5 MB` total.
 
 ---
 
@@ -218,15 +206,16 @@ Before importing FBXs into UE5 (automated via headless Blender script on `kelce`
 
 | Risk | Impact | Mitigation |
 |---|---|---|
-| **UE 5.9 Wasm/WebGPU is experimental (Dec 2026)** | Specific Niagara features, WebSocket edge cases, or shader permutations may fail under Dawn/WebGPU | Stick strictly to Mobile Renderer materials (unlit/default-lit, simple mesh ribbons for VFX if Niagara hits WebGPU bugs). Keep **UE5 Pixel Streaming 2 on `kelce`'s RTX 5090** as a zero-code-change browser fallback if a 5.9 Wasm bug blocks packaging. |
+| **UE 5.9 Wasm/WebGPU is experimental (Dec 2026)** | Specific Niagara features, WebSocket edge cases, or shader permutations may fail under Dawn/WebGPU | Stick strictly to Mobile Renderer materials (unlit/default-lit, simple mesh ribbons for VFX if Niagara hits WebGPU bugs). |
 | **Wasm + `.pak` bundle size** | Raw Hunyuan3D FBXs (~5–6 MB each) would bloat initial browser download | Decimate meshes (`6k–15k` tris), share 1 master material + tiny `512px` textures, and serve Brotli-compressed `.wasm`/`.data` chunks. |
 | **WebSocket API inside Emscripten/Wasm** | UE's native `libwebsockets` path may differ on `Wasm` target | Validate `FWebSocketsModule` on `Platforms > Wasm` during Phase 1 hello-world; if needed, bridge cleanly to browser `WebSocket` via a 30-line `EM_JS` wrapper behind `UEquanimityNetSubsystem`. |
 | **Browser support (Safari / mobile WebGPU)** | UE 5.9 Wasm currently targets Chrome/Edge WebGPU first | Existing `client/` (PixiJS v8 + Capacitor) remains intact against the exact same Lean/Rust server for mobile/non-WebGPU fallback. |
 
 ---
 
-## 5. Immediate Next Actions
+## 5. Current Status & Immediate Next Actions
 
-1. **Boot `equanimity-server` on `kelce` (Phase 0)** and confirm `/health` + live bot match works.
-2. **Verify `EpicGames/UnrealEngine` (`5.9`) GitHub access on `kelce` (Phase 1)** and kick off the UE 5.9 source + `emsdk 6.0.10` build.
-3. **Export cleaned, decimated FBXs + animations** (once the 4-weapon distinct choreography pass finishes on `kelce`) into a tidy `assets/ue5-ready/` drop for Phase 3 import.
+1. **Phase 0 (DONE):** `equanimity-server` (`libequanimity.so` + Rust `axum`, `EQUANIMITY_DEV_BOT=1`) is built and running on `kelce:8080`, verified against `SCHEMA_HASH`.
+2. **Phase 1 (DONE):** UE 5.9 Linux Editor (`/home/rix/UE59/Engine/Binaries/Linux/UnrealEditor`) and `emsdk 6.0.10` (`/home/rix/emsdk`) are installed and built on `kelce`.
+3. **Visual Core Lock (DONE):** `monolith_v1` (8 Scients + 4 Large-Hexagon Nescients + `nescient_pad`), additive Eaton 217-hex terrain, unified world sun + directional shadows, dark hex-tiled planetary globe horizon, and N64/SNES BX3D hardware resolve modes are verified in `AFDudley/equanimity_art`.
+4. **Next:** Wire live `:8080` WebSocket match gameplay (either by replacing `client/`'s 2D PixiJS battlefield directly with our WebGL2 3D core for an instant playable browser match, or scaffolding `ue5/EquanimityUE5/` Phase 2–4 against the exact same `monolith_v1` `.glb` roster).

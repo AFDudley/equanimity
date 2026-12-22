@@ -8,4 +8,5 @@ client/dist/
 *.db
 *.db-shm
 *.db-wal
+equanimity-server.log
 .DS_Store
