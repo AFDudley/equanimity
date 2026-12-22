@@ -6,6 +6,7 @@ use crate::generated::equanimity_wire::{
     BattleCommand, BattleSnapshotView, ServerEnvelope, PROTOCOL_VERSION, SCHEMA_HASH,
 };
 use crate::traits::BattleActorHandle;
+use crate::world_clock::WorldClockMeta;
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State, WebSocketUpgrade};
 use axum::http::{header, HeaderMap, StatusCode};
@@ -22,6 +23,7 @@ pub struct AppState<A: BattleActorHandle> {
     pub auth: Arc<AuthRegistry>,
     pub passkeys: Arc<PasskeyManager>,
     pub rate_limiter: Arc<RateLimiter>,
+    pub world_clock: WorldClockMeta,
 }
 
 impl<A: BattleActorHandle> Clone for AppState<A> {
@@ -31,6 +33,7 @@ impl<A: BattleActorHandle> Clone for AppState<A> {
             auth: Arc::clone(&self.auth),
             passkeys: Arc::clone(&self.passkeys),
             rate_limiter: Arc::clone(&self.rate_limiter),
+            world_clock: self.world_clock.clone(),
         }
     }
 }
@@ -211,6 +214,23 @@ async fn ws_handler<A: BattleActorHandle>(
 // Authoritative Lean World Endpoints
 // ============================================================================
 
+fn attach_world_clock_meta(val: &mut serde_json::Value, clock: &WorldClockMeta) {
+    let next_tick = clock.next_tick_at_ms();
+    let day_ms = clock.day_duration_ms();
+    if let Some(root) = val.as_object_mut() {
+        root.insert("nextTickAtMs".to_string(), json!(next_tick));
+        root.insert("dayDurationMs".to_string(), json!(day_ms));
+    }
+    if let Some(world) = val
+        .get_mut("state")
+        .and_then(|s| s.get_mut("world"))
+        .and_then(|w| w.as_object_mut())
+    {
+        world.insert("nextTickAtMs".to_string(), json!(next_tick));
+        world.insert("dayDurationMs".to_string(), json!(day_ms));
+    }
+}
+
 async fn world_state_handler<A: BattleActorHandle>(
     State(state): State<AppState<A>>,
     headers: HeaderMap,
@@ -222,7 +242,10 @@ async fn world_state_handler<A: BattleActorHandle>(
         .map_err(IntoResponse::into_response)?;
 
     match state.actor.query_world_state(auth_ctx.player_id).await {
-        Ok(val) => Ok(Json(val)),
+        Ok(mut val) => {
+            attach_world_clock_meta(&mut val, &state.world_clock);
+            Ok(Json(val))
+        }
         Err(msg) => Err((
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "ok": false, "error": msg })),
@@ -266,7 +289,8 @@ async fn world_command_handler<A: BattleActorHandle>(
         .submit_world_command(auth_ctx.player_id, body_str.to_owned())
         .await
     {
-        Ok(resp) => {
+        Ok(mut resp) => {
+            attach_world_clock_meta(&mut resp, &state.world_clock);
             if resp.get("ok").and_then(|v| v.as_bool()) == Some(true) {
                 Ok((StatusCode::OK, Json(resp)).into_response())
             } else {
@@ -538,6 +562,7 @@ mod tests {
             auth: Arc::new(auth),
             passkeys: Arc::new(PasskeyManager::in_memory()),
             rate_limiter: Arc::new(RateLimiter::new(rate_limit_per_sec)),
+            world_clock: WorldClockMeta::default(),
         };
 
         let listener = TcpListener::bind("127.0.0.1:0")

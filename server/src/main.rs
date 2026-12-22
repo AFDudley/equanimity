@@ -9,6 +9,9 @@ use equanimity_server::auth::{AuthKind, AuthRegistry, PasskeyManager, RateLimite
 use equanimity_server::ffi::LeanFfiBridge;
 use equanimity_server::http::{build_router, AppState};
 use equanimity_server::store::{PasskeyStore, SqliteEventStore};
+use equanimity_server::world_clock::{
+    day_duration_ms_from_env, spawn_battle_writeback_listener, WorldClockMeta, WorldClockTicker,
+};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -36,7 +39,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let dev_p2 = std::env::var("EQUANIMITY_DEV_P2_TOKEN").unwrap_or_else(|_| "dev-p2".to_string());
     let _ = auth_reg.register(dev_p2, 2, AuthKind::Human);
 
-    if std::env::var("EQUANIMITY_DEV_BOT").ok().as_deref() == Some("1") {
+    let dev_bot_enabled = std::env::var("EQUANIMITY_DEV_BOT").ok().as_deref() == Some("1");
+    let _agent_listener = if dev_bot_enabled {
         let supervisor = AgentSupervisor::new(actor.clone());
         let _ = supervisor.register_agent(HostedAgentSpec {
             agent_id: 2,
@@ -49,15 +53,34 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
         let _ = supervisor.start_agent(2);
         let _ = supervisor.watch_all_matches();
-        let _listener = supervisor.spawn_listener();
+        let listener = supervisor.spawn_listener();
         tracing::info!("hosted defender bot active for player 2 (watching all matches)");
-    }
+        Some(listener)
+    } else {
+        None
+    };
+
+    let day_ms = day_duration_ms_from_env();
+    let world_clock = WorldClockMeta::new(day_ms);
+    let world_ticker = WorldClockTicker::new(
+        actor.clone(),
+        world_clock.clone(),
+        if dev_bot_enabled { Some(2) } else { None },
+    );
+    let _world_clock_handle = world_ticker.spawn();
+    let _battle_writeback_handle = spawn_battle_writeback_listener(actor.clone());
+    tracing::info!(
+        day_duration_ms = day_ms,
+        world_ai_player = ?(if dev_bot_enabled { Some(2) } else { None }),
+        "autonomous world clock ticker and battle-to-world writeback listener active"
+    );
 
     let state = AppState {
         actor,
         auth: Arc::new(auth_reg),
         passkeys: Arc::new(PasskeyManager::new(passkey_store)),
         rate_limiter: Arc::new(RateLimiter::new(120)),
+        world_clock,
     };
 
     let client_dir = std::env::var("EQUANIMITY_CLIENT_DIR")

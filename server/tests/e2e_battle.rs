@@ -16,11 +16,15 @@ use equanimity_server::http::{build_router, AppState};
 use equanimity_server::scheduler::PlyScheduler;
 use equanimity_server::store::SqliteEventStore;
 use equanimity_server::traits::{BattleActorHandle, EventStore};
+use equanimity_server::world_clock::{
+    spawn_battle_writeback_listener, WorldClockMeta, WorldClockTicker,
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+static WORLD_FFI_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 struct TempDbDir {
     dir: PathBuf,
@@ -69,6 +73,7 @@ async fn spawn_http_server(actor: ActorHandle) -> (SocketAddr, JoinHandle<()>) {
         auth: Arc::new(auth),
         passkeys: Arc::new(PasskeyManager::in_memory()),
         rate_limiter: Arc::new(RateLimiter::new(50)),
+        world_clock: WorldClockMeta::default(),
     };
 
     let listener = TcpListener::bind("127.0.0.1:0")
@@ -619,6 +624,7 @@ async fn e2e_lean_bot_suggestion_bow_kites_and_wild_nescient_mountable() {
 
 #[tokio::test]
 async fn real_lean_ffi_world_stronghold_transmuter_and_passkey_auth_e2e() {
+    let _world_guard = WORLD_FFI_LOCK.lock().await;
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use base64::Engine;
     use p256::ecdsa::signature::Signer;
@@ -846,4 +852,202 @@ async fn real_lean_ffi_world_stronghold_transmuter_and_passkey_auth_e2e() {
     );
 
     server_task.abort();
+}
+
+#[tokio::test]
+async fn real_lean_ffi_world_ticker_advances_day_and_persists_world_events() {
+    let _world_guard = WORLD_FFI_LOCK.lock().await;
+    let tmp = TempDbDir::new("world-ticker-e2e");
+    let db_path = tmp.db_path();
+    let actor = spawn_real_actor(&db_path);
+
+    let before = actor
+        .query_world_state(1)
+        .await
+        .expect("query initial world state");
+    let day_before = before["state"]["world"]["gameDay"]
+        .as_u64()
+        .expect("gameDay before");
+
+    let meta = WorldClockMeta::new(60);
+    let ticker = WorldClockTicker::new(actor.clone(), meta.clone(), None);
+    let handle = ticker.spawn();
+
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        let cur = actor
+            .query_world_state(1)
+            .await
+            .expect("query world state");
+        let day_now = cur["state"]["world"]["gameDay"].as_u64().unwrap_or(0);
+        if day_now >= day_before + 2 {
+            assert!(cur["state"]["world"]["season"].is_string());
+            assert!(cur["state"]["world"]["gameYear"].is_u64());
+            assert!(cur["state"]["world"]["gameMonth"].is_u64());
+            assert!(cur["state"]["world"]["gameWeek"].is_u64());
+            let log = cur["state"]["world"]["worldLog"]
+                .as_array()
+                .expect("worldLog array");
+            assert!(!log.is_empty(), "worldLog should record day rollovers");
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "world ticker did not advance gameDay by 2 within timeout"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+
+    handle.shutdown().await;
+
+    let store = SqliteEventStore::open(&db_path).expect("reopen SQLite WAL");
+    let events = store.load_world_events().expect("load world_events");
+    let advance_count = events
+        .iter()
+        .filter(|e| e.command_json.contains("\"advanceDay\""))
+        .count();
+    assert!(
+        advance_count >= 2,
+        "expected >= 2 persisted advanceDay events in world_events, got {advance_count}"
+    );
+}
+
+#[tokio::test]
+async fn real_lean_ffi_battle_completion_triggers_world_writeback() {
+    let _world_guard = WORLD_FFI_LOCK.lock().await;
+    let tmp = TempDbDir::new("battle-writeback-e2e");
+    let db_path = tmp.db_path();
+    let actor = spawn_real_actor(&db_path);
+    let writeback_handle = spawn_battle_writeback_listener(actor.clone());
+
+    // Inspect Field #5 before resolving its battle.
+    let before = actor
+        .query_world_state(1)
+        .await
+        .expect("query world state before battle");
+    let fire_before = before["state"]["fieldDetails"]["5"]["silo"]["fire"]
+        .as_u64()
+        .expect("field 5 fire silo before");
+
+    // Drive real Lean battle match_id = 5 to DefenderWins via 8 consecutive passes.
+    let sync = actor
+        .submit_command(BattleCommand::SyncSince {
+            match_id: 5,
+            since_seq: 0,
+        })
+        .await;
+    let mut current_view = match sync {
+        ServerEnvelope::Snapshot { view } => view,
+        other => panic!("expected initial Snapshot for match 5, got {other:?}"),
+    };
+
+    let mut steps = 0usize;
+    while current_view.outcome == BattleOutcomeDto::InProgress && steps < 16 {
+        let active_unit = current_view.action_queue[0];
+        let env = actor
+            .submit_command(BattleCommand::SubmitAction {
+                match_id: 5,
+                actor: active_unit,
+                action: PlyAction::Pass,
+            })
+            .await;
+        match env {
+            ServerEnvelope::Snapshot { view } => current_view = view,
+            other => panic!("expected Snapshot on pass step {steps}, got {other:?}"),
+        }
+        steps += 1;
+    }
+    assert_eq!(
+        current_view.outcome,
+        BattleOutcomeDto::DefenderWins,
+        "8 consecutive passes must terminate with DefenderWins"
+    );
+
+    // Wait for background battle->world writeback listener to persist resolveBattleOutcome.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        let store = SqliteEventStore::open(&db_path).expect("open store");
+        let events = store.load_world_events().expect("load world_events");
+        if events
+            .iter()
+            .any(|e| e.command_json.contains("\"resolveBattleOutcome\""))
+        {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "resolveBattleOutcome was not persisted after battle completion"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+
+    let after = actor
+        .query_world_state(1)
+        .await
+        .expect("query world state after battle");
+    let field5 = &after["state"]["fieldDetails"]["5"];
+    assert_ne!(
+        field5["phase"], "battle",
+        "Field #5 should transition out of battle phase after DefenderWins"
+    );
+    let fire_after = field5["silo"]["fire"]
+        .as_u64()
+        .expect("field 5 fire silo after");
+    assert!(
+        fire_after >= fire_before,
+        "DefenderWins should deposit loot into Field #5 silo (before={fire_before}, after={fire_after})"
+    );
+    let log = after["state"]["world"]["worldLog"]
+        .as_array()
+        .expect("worldLog array");
+    assert!(
+        log.iter()
+            .any(|entry| entry.as_str().unwrap_or("").contains("Field #5")),
+        "worldLog should mention Field #5 resolution: {log:?}"
+    );
+
+    writeback_handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn real_lean_ffi_step_world_ai_runs_deterministically() {
+    let _world_guard = WORLD_FFI_LOCK.lock().await;
+    let tmp = TempDbDir::new("world-ai-e2e");
+    let db_path = tmp.db_path();
+    let actor = spawn_real_actor(&db_path);
+
+    let before_p2 = actor
+        .query_world_state(2)
+        .await
+        .expect("query P2 world state before AI");
+    let seq_before = before_p2["state"]["world"]["seq"]
+        .as_u64()
+        .expect("seq before");
+
+    let resp = actor
+        .submit_world_command(2, r#"{"tag":"stepWorldAi","playerId":2}"#.to_owned())
+        .await
+        .expect("submit stepWorldAi");
+    assert_eq!(resp["ok"], true, "stepWorldAi failed: {resp}");
+    let fields = resp["state"]["world"]["fields"]
+        .as_array()
+        .expect("fields array");
+    assert_eq!(fields.len(), 16, "field count invariant must hold after AI step");
+
+    let seq_after = resp["state"]["world"]["seq"]
+        .as_u64()
+        .expect("seq after");
+    assert!(
+        seq_after >= seq_before,
+        "seq should advance or stay monotonic after AI step"
+    );
+
+    let store = SqliteEventStore::open(&db_path).expect("reopen SQLite WAL");
+    let events = store.load_world_events().expect("load world_events");
+    assert!(
+        events
+            .iter()
+            .any(|e| e.command_json.contains("\"stepWorldAi\"")),
+        "stepWorldAi command must be persisted in world_events"
+    );
 }

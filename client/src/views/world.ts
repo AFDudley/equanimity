@@ -59,7 +59,12 @@ export type WorldFieldCard =
 
 export interface WorldOverviewModel {
   readonly worldSeedLabel: string;
+  readonly gameYear?: number | undefined;
+  readonly gameMonth?: number | undefined;
+  readonly gameWeek?: number | undefined;
   readonly gameDay: number;
+  readonly season?: string | undefined;
+  readonly worldLog?: readonly string[] | undefined;
   readonly playerId: number;
   readonly fields: readonly WorldFieldCard[];
   readonly selectedFieldId: number | null;
@@ -184,6 +189,86 @@ const WORLD_CSS = `
 .eq-world-pill-muted {
   color: var(--eq-text-muted);
   font-weight: 600;
+}
+
+.eq-world-season-pill {
+  border-color: var(--eq-accent-cyan);
+  color: var(--eq-text);
+}
+
+.eq-world-chronicle {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--eq-border);
+  background: var(--eq-obsidian-bg);
+  min-width: 0;
+  max-width: 100%;
+}
+
+.eq-world-chronicle-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  background: var(--eq-obsidian-elev);
+  border-bottom: 1px solid var(--eq-border);
+}
+
+.eq-world-chronicle-title {
+  margin: 0;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--eq-accent-cyan);
+}
+
+.eq-world-chronicle-count {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--eq-text-muted);
+}
+
+.eq-world-chronicle-list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: 132px;
+  overflow-y: auto;
+}
+
+.eq-world-chronicle-item {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--eq-border);
+  font-size: 10px;
+  line-height: 1.35;
+  color: var(--eq-text);
+}
+
+.eq-world-chronicle-item:last-child {
+  border-bottom: 0;
+}
+
+.eq-world-chronicle-prefix {
+  color: var(--eq-accent-cyan);
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.eq-world-chronicle-empty {
+  padding: 8px 10px;
+  font-size: 10px;
+  color: var(--eq-text-dim);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
 }
 
 .eq-world-legend {
@@ -731,8 +816,13 @@ export class WorldOverviewView {
   readonly element: HTMLElement;
 
   private readonly seedPillEl: HTMLSpanElement;
+  private readonly seasonPillEl: HTMLSpanElement;
+  private readonly seasonSwatchEl: HTMLSpanElement;
+  private readonly seasonTextEl: HTMLSpanElement;
   private readonly dayPillEl: HTMLSpanElement;
   private readonly playerPillEl: HTMLSpanElement;
+  private readonly chronicleCountEl: HTMLSpanElement;
+  private readonly chronicleListEl: HTMLUListElement;
   private readonly filterButtons: Map<Element | "all", HTMLButtonElement> = new Map();
   private readonly quadrantSections: Readonly<Record<Element, HTMLElement>>;
   private readonly quadrantCounts: Readonly<Record<Element, HTMLSpanElement>>;
@@ -766,6 +856,16 @@ export class WorldOverviewView {
     this.seedPillEl.className = "eq-world-pill eq-world-pill-muted eq-world-mono";
     this.seedPillEl.textContent = "Seed —";
 
+    this.seasonPillEl = document.createElement("span");
+    this.seasonPillEl.className = "eq-world-pill eq-world-season-pill eq-world-mono";
+    this.seasonSwatchEl = document.createElement("span");
+    this.seasonSwatchEl.className = "eq-world-swatch";
+    this.seasonSwatchEl.style.background = ELEMENT_VISUALS.earth.color;
+    this.seasonTextEl = document.createElement("span");
+    this.seasonTextEl.textContent = "EARTH SEASON";
+    this.seasonPillEl.appendChild(this.seasonSwatchEl);
+    this.seasonPillEl.appendChild(this.seasonTextEl);
+
     this.dayPillEl = document.createElement("span");
     this.dayPillEl.className = "eq-world-pill eq-world-mono";
     this.dayPillEl.textContent = "Day 0";
@@ -775,6 +875,7 @@ export class WorldOverviewView {
     this.playerPillEl.textContent = "Player #—";
 
     meta.appendChild(this.seedPillEl);
+    meta.appendChild(this.seasonPillEl);
     meta.appendChild(this.dayPillEl);
     meta.appendChild(this.playerPillEl);
     headerTop.appendChild(title);
@@ -843,6 +944,32 @@ export class WorldOverviewView {
     header.appendChild(legend);
     header.appendChild(filterBar);
     this.element.appendChild(header);
+
+    // Compact World Chronicle panel (PERMITTED // RIXIM)
+    const chronicle = document.createElement("section");
+    chronicle.className = "eq-world-chronicle";
+    chronicle.setAttribute("aria-label", "World chronicle");
+
+    const chronicleHeader = document.createElement("div");
+    chronicleHeader.className = "eq-world-chronicle-header";
+
+    const chronicleTitle = document.createElement("h3");
+    chronicleTitle.className = "eq-world-chronicle-title";
+    chronicleTitle.textContent = "WORLD CHRONICLE";
+
+    this.chronicleCountEl = document.createElement("span");
+    this.chronicleCountEl.className = "eq-world-chronicle-count eq-world-mono";
+    this.chronicleCountEl.textContent = "0 EVENTS · LEAN KERNEL";
+
+    chronicleHeader.appendChild(chronicleTitle);
+    chronicleHeader.appendChild(this.chronicleCountEl);
+
+    this.chronicleListEl = document.createElement("ul");
+    this.chronicleListEl.className = "eq-world-chronicle-list";
+
+    chronicle.appendChild(chronicleHeader);
+    chronicle.appendChild(this.chronicleListEl);
+    this.element.appendChild(chronicle);
 
     // 4 EFWI quadrant containers
     const quadrantsWrap = document.createElement("div");
@@ -934,8 +1061,53 @@ export class WorldOverviewView {
     }
 
     this.seedPillEl.textContent = `Seed ${model.worldSeedLabel}`;
-    this.dayPillEl.textContent = `Day ${model.gameDay}`;
+
+    const rawSeason = (model.season ?? "earth").toLowerCase();
+    const seasonEl: Element =
+      rawSeason === "fire" || rawSeason === "wind" || rawSeason === "ice" ? rawSeason : "earth";
+    const seasonVis = getElementVisual(seasonEl);
+    this.seasonSwatchEl.style.background = seasonVis.color;
+    this.seasonPillEl.style.borderColor = seasonVis.border;
+    this.seasonTextEl.textContent = `${seasonVis.label.toUpperCase()} SEASON`;
+
+    if (
+      model.gameYear !== undefined &&
+      model.gameMonth !== undefined &&
+      model.gameWeek !== undefined
+    ) {
+      this.dayPillEl.textContent = `Y${model.gameYear + 1} · M${model.gameMonth + 1} · W${model.gameWeek + 1} · DAY ${model.gameDay}`;
+    } else {
+      this.dayPillEl.textContent = `Day ${model.gameDay}`;
+    }
     this.playerPillEl.textContent = `Player #${model.playerId}`;
+
+    const entries = model.worldLog ?? [];
+    this.chronicleCountEl.textContent = `${entries.length} ${entries.length === 1 ? "EVENT" : "EVENTS"} · LEAN KERNEL`;
+    this.chronicleListEl.replaceChildren();
+    if (entries.length === 0) {
+      const emptyLi = document.createElement("li");
+      emptyLi.className = "eq-world-chronicle-empty";
+      emptyLi.textContent = "Awaiting next world day rollover...";
+      this.chronicleListEl.appendChild(emptyLi);
+    } else {
+      for (const line of entries) {
+        const li = document.createElement("li");
+        li.className = "eq-world-chronicle-item";
+        const sepIdx = line.indexOf(": ");
+        if (sepIdx > 0) {
+          const prefix = document.createElement("span");
+          prefix.className = "eq-world-chronicle-prefix";
+          prefix.textContent = line.slice(0, sepIdx);
+          const body = document.createElement("span");
+          body.textContent = line.slice(sepIdx + 2);
+          li.appendChild(prefix);
+          li.appendChild(body);
+        } else {
+          li.textContent = line;
+        }
+        this.chronicleListEl.appendChild(li);
+      }
+    }
 
     for (const [key, btn] of this.filterButtons.entries()) {
       const pressed =

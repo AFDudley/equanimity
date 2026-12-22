@@ -44,11 +44,17 @@ type ShellTab = "battle" | "world" | "stronghold" | "contracts";
 interface WorldApiPayload {
   readonly world: {
     readonly worldSeedLabel: string;
+    readonly gameYear?: number;
+    readonly gameMonth?: number;
+    readonly gameWeek?: number;
     readonly gameDay: number;
     readonly season?: string;
     readonly seq?: number;
     readonly victory?: { readonly tag: string; readonly winnerId?: number };
     readonly playerId: number;
+    readonly worldLog?: readonly string[];
+    readonly nextTickAtMs?: number;
+    readonly dayDurationMs?: number;
     readonly fields: readonly WorldFieldCard[];
   };
   readonly fieldDetails: Readonly<Record<string, FieldDetailModel>>;
@@ -58,6 +64,8 @@ interface WorldApiPayload {
 interface WorldApiEnvelope {
   readonly ok: boolean;
   readonly error?: string;
+  readonly nextTickAtMs?: number;
+  readonly dayDurationMs?: number;
   readonly state?: WorldApiPayload;
 }
 
@@ -157,6 +165,46 @@ const SHELL_CSS = `
   border-bottom-color: #00E5FF;
   background: #14161B;
   color: #EAE8E1;
+}
+
+.eq-shell-nav-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.eq-shell-clock-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: center;
+  height: 26px;
+  padding: 0 9px;
+  border: 1px solid #232730;
+  background: #050507;
+  color: #00E5FF;
+  font-family: inherit;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  touch-action: manipulation;
+}
+
+.eq-shell-clock-pill:hover {
+  border-color: #00E5FF;
+  color: #EAE8E1;
+}
+
+.eq-shell-clock-dot {
+  width: 6px;
+  height: 6px;
+  background: #D4A359;
+  flex-shrink: 0;
 }
 
 .eq-shell-auth-pill {
@@ -312,6 +360,11 @@ const SHELL_CSS = `
     padding: 0 8px;
     font-size: 9px;
   }
+  .eq-shell-clock-pill {
+    padding: 0 6px;
+    font-size: 9px;
+    gap: 4px;
+  }
   .eq-shell-auth-pill {
     padding: 0 7px;
     font-size: 9px;
@@ -431,6 +484,27 @@ function boot(): void {
   addNavTab("stronghold", "STRONGHOLD");
   addNavTab("contracts", "CONTRACTS & AGENTS");
 
+  const navRight = document.createElement("div");
+  navRight.className = "eq-shell-nav-right";
+
+  const navClockBtn = document.createElement("button");
+  navClockBtn.type = "button";
+  navClockBtn.className = "eq-shell-clock-pill";
+  navClockBtn.title = "Live World Clock Countdown · Click to open World Overview";
+  const navClockDot = document.createElement("span");
+  navClockDot.className = "eq-shell-clock-dot";
+  const navClockText = document.createElement("span");
+  navClockText.textContent = "DAY 0 · EARTH · 04:00";
+  navClockBtn.appendChild(navClockDot);
+  navClockBtn.appendChild(navClockText);
+  navClockBtn.addEventListener("click", () => {
+    if (activeTab === "world") {
+      void fetchWorldState(false);
+    } else {
+      switchTab("world");
+    }
+  });
+
   const authPillBtn = document.createElement("button");
   authPillBtn.type = "button";
   authPillBtn.className = "eq-shell-auth-pill";
@@ -441,8 +515,11 @@ function boot(): void {
   authPillBtn.appendChild(authDot);
   authPillBtn.appendChild(authLabel);
 
+  navRight.appendChild(navClockBtn);
+  navRight.appendChild(authPillBtn);
+
   navBar.appendChild(navLeft);
-  navBar.appendChild(authPillBtn);
+  navBar.appendChild(navRight);
   root.appendChild(navBar);
 
   // === Battle Stage (starts cleanly below 36px nav bar) ===
@@ -586,6 +663,52 @@ function boot(): void {
   let selectedWorldFieldId: number | null = null;
   let activeQuadrantFilter: Element | null = null;
   let selectedStrongholdFieldId: number | null = null;
+  let nextTickAtMs: number | null = null;
+  let dayDurationMs = 240_000;
+  let lastRolloverFetchMs = 0;
+  let worldFetchInFlight = false;
+
+  const seasonDotColor = (season: string): string => {
+    switch (season.toLowerCase()) {
+      case "fire":
+        return "#FF338A";
+      case "wind":
+        return "#39FF88";
+      case "ice":
+        return "#00E5FF";
+      default:
+        return "#D4A359";
+    }
+  };
+
+  const formatCountdown = (remainingMs: number): string => {
+    const totalSec = Math.max(0, Math.ceil(remainingMs / 1000));
+    const mins = Math.floor(totalSec / 60);
+    const secs = totalSec % 60;
+    return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+  };
+
+  const updateNavClockBadge = (): void => {
+    const day = worldPayload?.world.gameDay ?? 0;
+    const seasonRaw = worldPayload?.world.season ?? "earth";
+    const seasonUpper = seasonRaw.toUpperCase();
+    const remainingMs =
+      nextTickAtMs !== null ? Math.max(0, nextTickAtMs - Date.now()) : dayDurationMs;
+    navClockDot.style.background = seasonDotColor(seasonRaw);
+    navClockText.textContent = `DAY ${day} · ${seasonUpper} · ${formatCountdown(remainingMs)}`;
+  };
+
+  const syncClockMetadata = (env: WorldApiEnvelope): void => {
+    const nextTick = env.nextTickAtMs ?? env.state?.world.nextTickAtMs;
+    const dayDur = env.dayDurationMs ?? env.state?.world.dayDurationMs;
+    if (typeof dayDur === "number" && Number.isFinite(dayDur) && dayDur > 0) {
+      dayDurationMs = dayDur;
+    }
+    if (typeof nextTick === "number" && Number.isFinite(nextTick) && nextTick > 0) {
+      nextTickAtMs = nextTick;
+    }
+    updateNavClockBadge();
+  };
 
   const showBanner = (msg: string, tone: "ok" | "err" | "info"): void => {
     for (const b of [worldBanner, strongholdBanner, caBanner]) {
@@ -625,13 +748,19 @@ function boot(): void {
 
     const overviewModel: WorldOverviewModel = {
       worldSeedLabel: w.worldSeedLabel,
+      gameYear: w.gameYear,
+      gameMonth: w.gameMonth,
+      gameWeek: w.gameWeek,
       gameDay: w.gameDay,
+      season: w.season,
+      worldLog: w.worldLog,
       playerId: w.playerId,
       fields: w.fields,
       selectedFieldId: selectedWorldFieldId,
       activeQuadrantFilter,
     };
     worldView.update(overviewModel);
+    updateNavClockBadge();
 
     // Stronghold selector strip
     strongholdSwitchGroup.replaceChildren();
@@ -662,20 +791,31 @@ function boot(): void {
     contractsAgentsView.update(worldPayload.contractsAgents);
   };
 
-  const fetchWorldState = async (): Promise<void> => {
+  const fetchWorldState = async (silent = false): Promise<void> => {
+    if (worldFetchInFlight) {
+      return;
+    }
+    worldFetchInFlight = true;
     try {
       const resp = await fetch("/api/world/state", {
         headers: { Authorization: `Bearer ${authToken}` },
       });
       const data = (await resp.json()) as WorldApiEnvelope;
       if (!resp.ok || !data.ok || data.state === undefined) {
-        showBanner(data.error ?? `Failed to load world state (${resp.status})`, "err");
+        if (!silent) {
+          showBanner(data.error ?? `Failed to load world state (${resp.status})`, "err");
+        }
         return;
       }
       worldPayload = data.state;
+      syncClockMetadata(data);
       renderWorldPanels();
     } catch (err) {
-      showBanner(err instanceof Error ? err.message : "Network error loading world state", "err");
+      if (!silent) {
+        showBanner(err instanceof Error ? err.message : "Network error loading world state", "err");
+      }
+    } finally {
+      worldFetchInFlight = false;
     }
   };
 
@@ -698,6 +838,7 @@ function boot(): void {
         return;
       }
       worldPayload = data.state;
+      syncClockMetadata(data);
       renderWorldPanels();
       showBanner(successMsg, "ok");
     } catch (err) {
@@ -1498,6 +1639,9 @@ function boot(): void {
 
     if (next.outcome !== "inProgress" && prev.outcome === "inProgress") {
       hud.pushCombatLog(`BATTLE ENDED: ${next.outcome.toUpperCase()}`, "ko");
+      window.setTimeout(() => {
+        void fetchWorldState(true);
+      }, 500);
     }
 
     if (lastLocalSubmitted !== null && lastLocalSubmitted.actorId === prevActorId) {
@@ -1743,7 +1887,27 @@ function boot(): void {
   net.connect(buildWsUrl(matchId), matchId);
   refreshHud();
   switchTab(initialTab);
-  void hydrateCurrentIdentity().then(() => fetchWorldState());
+  void hydrateCurrentIdentity().then(() => fetchWorldState(false));
+
+  // Live second-by-second countdown + automatic rollover fetch when countdown hits 00:00
+  window.setInterval(() => {
+    updateNavClockBadge();
+    if (
+      nextTickAtMs !== null &&
+      Date.now() >= nextTickAtMs &&
+      Date.now() - lastRolloverFetchMs >= 2000
+    ) {
+      lastRolloverFetchMs = Date.now();
+      void fetchWorldState(true);
+    }
+  }, 1000);
+
+  // Periodic 15s live world refresh while viewing WORLD, STRONGHOLD, or CONTRACTS & AGENTS
+  window.setInterval(() => {
+    if (activeTab === "world" || activeTab === "stronghold" || activeTab === "contracts") {
+      void fetchWorldState(true);
+    }
+  }, 15_000);
 }
 
 boot();

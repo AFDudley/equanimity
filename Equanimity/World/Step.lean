@@ -25,7 +25,9 @@ namespace Equanimity.World.Step
 open Equanimity.Types.Values
 open Equanimity.Algebra
 open Equanimity.Clock
+open Equanimity.Units
 open Equanimity.World.Stronghold
+open Equanimity.World.Ecology
 open Equanimity.World.Field
 open Equanimity.Battle.Step
 open Equanimity.Contracts
@@ -42,7 +44,7 @@ inductive WorldVictory where
   | lastPlayerStanding (winner : PlayerId)
   deriving Repr, BEq, DecidableEq
 
-/-- Concept: Every WorldState is the authoritative pure world state unifying clock, fields, battles, contracts, agents, and victory status. -/
+/-- Concept: Every WorldState is the authoritative pure world state unifying clock, fields, battles, contracts, agents, chronicle log, and victory status. -/
 structure WorldState where
   clock     : WorldClock
   seq       : ActionCount
@@ -51,6 +53,7 @@ structure WorldState where
   contracts : List ContractPhase
   agents    : List AgentRecord
   victory   : WorldVictory
+  worldLog  : List NonEmptyText := []
   deriving Repr, DecidableEq
 
 /-- Concept: Every WorldEvent is a closed external command submitted to the authoritative world reducer. -/
@@ -133,6 +136,135 @@ private def rolloverOneField
   | .staysIdle f'                  => f'
   | .conqueredUnopposed f' _owner  => f'
   | .battleStarted f' _attacker    => f'
+
+/-- Maximum number of chronicle entries retained in `WorldState.worldLog`. -/
+def maxWorldLogEntries : Nat := 12
+
+/-- Prepend a non-empty chronicle entry to `log`, retaining the newest 12 entries. -/
+def pushWorldLog (log : List NonEmptyText) (entry : NonEmptyText) : List NonEmptyText :=
+  (entry :: log).take maxWorldLogEntries
+
+private def seasonTagUpper : Season → String
+  | .earth => "EARTH"
+  | .fire  => "FIRE"
+  | .wind  => "WIND"
+  | .ice   => "ICE"
+
+private def wildBaseStone : Element → Stone
+  | .earth =>
+    { earth := ElemVal.ofProof 80 (by decide)
+      fire  := ElemVal.ofProof 20 (by decide)
+      wind  := ElemVal.zero
+      ice   := ElemVal.zero }
+  | .fire  =>
+    { earth := ElemVal.zero
+      fire  := ElemVal.ofProof 80 (by decide)
+      wind  := ElemVal.ofProof 20 (by decide)
+      ice   := ElemVal.zero }
+  | .wind  =>
+    { earth := ElemVal.zero
+      fire  := ElemVal.zero
+      wind  := ElemVal.ofProof 80 (by decide)
+      ice   := ElemVal.ofProof 20 (by decide) }
+  | .ice   =>
+    { earth := ElemVal.ofProof 20 (by decide)
+      fire  := ElemVal.zero
+      wind  := ElemVal.zero
+      ice   := ElemVal.ofProof 80 (by decide) }
+
+private def grazeFirstEdibleCrop (n : Nescient) : List YieldedTileCrop → List YieldedTileCrop
+  | [] => []
+  | c :: cs =>
+    match grazeOne n c.yieldedStone with
+    | .ate _consumed remaining => { c with yieldedStone := remaining } :: cs
+    | .refusedOpposite _ | .nothingYielded => c :: grazeFirstEdibleCrop n cs
+
+private def neighborFieldForEcology (fid : FieldId) (totalFields : Nat) : FieldId :=
+  if totalFields == 0 then fid
+  else
+    match FieldId.parse ((fid.val % totalFields) + 1) with
+    | .ok nf => nf
+    | .error _ => fid
+
+/-- Apply one game-day living-world pulse to a rolled-over field:
+    1. On owned `.yield` fields, deposit a deterministic tile's `tileHarvestYield`
+       into the stronghold silo via conserved `Silo.deposit`.
+    2. On `.wildEcology` fields, step `Equanimity.World.Ecology.tickEcology`
+       (grazing yielded crops and seasonal wild Nescient population growth up to cap 4). -/
+private def pulseLivingField
+    (season : Season) (currentDay : ActionCount) (totalFields : Nat) (f : FieldRecord) : FieldRecord :=
+  match f.phase with
+  | .yield =>
+    if f.owner = PlayerId.world || f.crops.isEmpty then
+      f
+    else
+      let idx := currentDay.val % f.crops.length
+      match f.crops[idx]? with
+      | none => f
+      | some crop =>
+        let yieldStone := tileHarvestYield crop.tileStone
+        let (nextSilo, _overflow) := Silo.deposit f.stronghold.silo yieldStone
+        { f with stronghold := { f.stronghold with silo := nextSilo } }
+  | .wildEcology =>
+    let eco : WildFieldEcology := {
+      fieldId := f.id
+      capacity := f.stronghold.capacity
+      yieldedStones := (f.crops.take 4).map (·.yieldedStone)
+      nescients := f.stronghold.garrisonNescients
+    }
+    let neighbor := neighborFieldForEcology f.id totalFields
+    let ecoRes := tickEcology season eco neighbor
+    let grazedCrops :=
+      match ecoRes.updated.nescients.head? with
+      | some firstWild =>
+        if ecoRes.actions.any (fun a => match a with | .graze _ => true | _ => false) then
+          grazeFirstEdibleCrop firstWild f.crops
+        else
+          f.crops
+      | none => f.crops
+    let hasMateAction :=
+      ecoRes.actions.any (fun a => match a with | .mate _ _ => true | _ => false)
+    let seasonalPulse :=
+      seasonMatchesElement season f.primaryElement &&
+      ((currentDay.val + f.id.val) % 3 == 0 || hasMateAction)
+    let nextNescients :=
+      if seasonalPulse && ecoRes.updated.nescients.length < 4 &&
+         ecoRes.updated.nescients.length < f.stronghold.capacity.val then
+        let nextSex : UnitSex :=
+          if ecoRes.updated.nescients.length % 2 == 1 then .female else .male
+        let rawUid := 4000 + f.id.val * 32 + currentDay.val % 16 + ecoRes.updated.nescients.length
+        match UnitId.parse rawUid with
+        | .ok uid =>
+          match Nescient.create uid PlayerId.world f.primaryElement (wildBaseStone f.primaryElement) nextSex with
+          | .ok offspring => ecoRes.updated.nescients ++ [offspring]
+          | .error _ => ecoRes.updated.nescients
+        | .error _ => ecoRes.updated.nescients
+      else
+        ecoRes.updated.nescients
+    { f with
+      stronghold := { f.stronghold with garrisonNescients := nextNescients }
+      crops := grazedCrops }
+  | .produce | .battle _ => f
+
+private def summarizeDayRollover
+    (cal : CalendarDate) (fields : List FieldRecord) : NonEmptyText :=
+  let yieldCount :=
+    (fields.filter (fun f => f.phase == .yield && f.owner != PlayerId.world)).length
+  let battleIds :=
+    (fields.filter (fun f => match f.phase with | .battle _ => true | _ => false)).map (fun f => s!"#{f.id.val}")
+  let wildCount :=
+    (fields.filter (fun f => f.phase == .wildEcology)).length
+  let harvestPart :=
+    if yieldCount > 0 then s!"Seasonal harvest +{yieldCount} yield silos"
+    else "Seasonal cycle steady"
+  let battlePart :=
+    match battleIds with
+    | [] => "No active battles"
+    | ids => s!"Battles active on {String.intercalate ", " ids}"
+  let wildPart :=
+    if wildCount > 0 then s!"; {wildCount} wild ecologies pulsed" else ""
+  NonEmptyText.prependLiteral "Day "
+    s!"{cal.totalDays.val} [{seasonTagUpper cal.season}]: {harvestPart}; {battlePart}{wildPart}"
 
 private def findOwnerSilo (owner : PlayerId) : List FieldRecord → Stone
   | [] => Stone.zero
@@ -262,10 +394,12 @@ def stepWorld (st : WorldState) (ev : WorldEvent) :
       | .ok nextClock =>
         let cal := nextClock.calendar
         let rolledFields := st.fields.map (rolloverOneField cal.season cal.totalDays)
-        let defendingIds := collectDefendingUnitIds rolledFields
+        let pulsedFields := rolledFields.map (pulseLivingField cal.season cal.totalDays rolledFields.length)
+        let defendingIds := collectDefendingUnitIds pulsedFields
         let nextContracts := st.contracts.map (fun c => ratifyOnDayTick c cal.totalDays defendingIds)
-        let (billedFields, nextAgents) := billAgentsStep rolledFields st.agents
+        let (billedFields, nextAgents) := billAgentsStep pulsedFields st.agents
         let rolloverEffects := billedFields.map (fun f => WorldEffect.notifyFieldRollover f.id)
+        let dayEntry := summarizeDayRollover cal billedFields
         let nextBase : WorldState :=
           { clock     := nextClock
             seq       := st.seq.nextCapped
@@ -273,7 +407,8 @@ def stepWorld (st : WorldState) (ev : WorldEvent) :
             battles   := st.battles
             contracts := nextContracts
             agents    := nextAgents
-            victory   := .ongoing }
+            victory   := .ongoing
+            worldLog  := pushWorldLog st.worldLog dayEntry }
         match nextClock.generationStatus with
         | .active _remainingMs =>
           .ok (nextBase, rolloverEffects)
@@ -358,12 +493,12 @@ theorem stepWorld_advanceDay_preserves_field_count
         rw [hgen] at hOk
         cases hOk
         dsimp only
-        rw [billAgentsStep_fields_length, List.length_map]
+        rw [billAgentsStep_fields_length, List.length_map, List.length_map]
       | elapsed =>
         rw [hgen] at hOk
         cases hOk
         dsimp only
-        rw [billAgentsStep_fields_length, List.length_map]
+        rw [billAgentsStep_fields_length, List.length_map, List.length_map]
 
 /-- Enforces: INV-WLD-02 -/
 theorem claimMajorityVictory_requires_strict_majority

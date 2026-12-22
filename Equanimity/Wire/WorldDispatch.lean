@@ -375,7 +375,8 @@ def defaultDemoWorld : WorldState :=
     battles   := []
     contracts := starterContracts
     agents    := starterAgents
-    victory   := .ongoing }
+    victory   := .ongoing
+    worldLog  := [ne "Day 0 [EARTH]: World BTEQ-1700000000 online — 16 EFWI fields; Battles active on #2, #5"] }
 
 /-! ## 2. Closed World Command Schema -/
 
@@ -383,6 +384,8 @@ def defaultDemoWorld : WorldState :=
 inductive WorldCmd where
   | getState
   | advanceDay
+  | resolveBattleOutcome (fieldId : FieldId) (outcome : BattleOutcomeDto) (loot : Stone)
+  | stepWorldAi (playerId : PlayerId)
   | claimStarterStronghold
   | forgeWeapon (fieldId : FieldId) (kind : WeaponKind) (primary : Element) (need : Stone)
   | feedGarrison (fieldId : FieldId)
@@ -412,11 +415,23 @@ private def seasonStr : Season → String
   | .wind  => "wind"
   | .ice   => "ice"
 
+private def seasonUpperStr : Season → String
+  | .earth => "EARTH"
+  | .fire  => "FIRE"
+  | .wind  => "WIND"
+  | .ice   => "ICE"
+
 private def weaponKindStr : WeaponKind → String
   | .sword => "sword"
   | .bow   => "bow"
   | .glove => "glove"
   | .wand  => "wand"
+
+private def weaponKindTitle : WeaponKind → String
+  | .sword => "Sword"
+  | .bow   => "Bow"
+  | .glove => "Glove"
+  | .wand  => "Wand"
 
 private def factoryKindStr : FactoryKind → String
   | .armory => "armory"
@@ -801,11 +816,15 @@ def projectWorldStateJson (st : WorldState) (actorPlayerId : PlayerId) : Json :=
       | .visible .adjacentDetail | .visible .existence | .hidden => none
   let worldObj := Json.mkObj [
     ("worldSeedLabel", Json.str demoWorldSeedLabel.raw),
+    ("gameYear", Json.num cal.yearInGen.val),
+    ("gameMonth", Json.num cal.monthInSeason.val),
+    ("gameWeek", Json.num cal.weekInMonth.val),
     ("gameDay", Json.num cal.totalDays.val),
     ("season", Json.str (seasonStr cal.season)),
     ("seq", Json.num st.seq.val),
     ("victory", victoryJson st.victory),
     ("playerId", Json.num actorPlayerId.val),
+    ("worldLog", Json.arr (st.worldLog.map (fun t => Json.str t.raw)).toArray),
     ("fields", Json.arr fieldCards.toArray)
   ]
   let caObj := Json.mkObj [
@@ -845,6 +864,14 @@ private def parseDetailLevel (s : String) : Except String DetailLevel :=
   | "adjacentDetail" => .ok .adjacentDetail
   | "fullDetail"     => .ok .fullDetail
   | _                => .error s!"unknown detail level '{s}'"
+
+private def parseBattleOutcome (s : String) : Except String BattleOutcomeDto :=
+  match s with
+  | "inProgress"   => .ok .inProgress
+  | "attackerWins" => .ok .attackerWins
+  | "defenderWins" => .ok .defenderWins
+  | "worldWins"    => .ok .worldWins
+  | _              => .error s!"unknown battle outcome '{s}'"
 
 private def parseStoneJson (j : Json) : Except String Stone := do
   let eRaw ← (← j.getObjVal? "earth").getNat?
@@ -895,6 +922,16 @@ private def decodeWorldCmd (j : Json) : Except String WorldCmd := do
   match tag with
   | "getState" => .ok .getState
   | "advanceDay" => .ok .advanceDay
+  | "resolveBattleOutcome" =>
+    let fid ← FieldId.parse (← (← j.getObjVal? "fieldId").getNat?)
+    let outcome ← parseBattleOutcome (← (← j.getObjVal? "outcome").getStr?)
+    let loot ← parseStoneJson (← j.getObjVal? "loot")
+    .ok (.resolveBattleOutcome fid outcome loot)
+  | "stepWorldAi" =>
+    let pid ← match j.getObjVal? "playerId" with
+      | .ok pj => PlayerId.parse (← pj.getNat?)
+      | .error _ => .ok (mkPlayer 2)
+    .ok (.stepWorldAi pid)
   | "claimStarterStronghold" => .ok .claimStarterStronghold
   | "forgeWeapon" =>
     let fid ← FieldId.parse (← (← j.getObjVal? "fieldId").getNat?)
@@ -1003,21 +1040,42 @@ private def updateFieldInList
     List FieldRecord → Except String (List FieldRecord)
   | [] => .error s!"field #{fid.val} not found"
   | f :: fs =>
-    if f.id = fid then do
-      let f' ← fUpdate f
-      .ok (f' :: fs)
-    else do
-      let fs' ← updateFieldInList fid fUpdate fs
-      .ok (f :: fs')
-
-private def setFirstOwnerSiloStock
-    (owner : PlayerId) (stock : Stone) : List FieldRecord → List FieldRecord
-  | [] => []
-  | f :: fs =>
-    if f.owner = owner then
-      { f with stronghold := { f.stronghold with silo := ⟨stock⟩ } } :: fs
+    if f.id = fid then
+      match fUpdate f with
+      | .ok f' => .ok (f' :: fs)
+      | .error e => .error e
     else
-      f :: setFirstOwnerSiloStock owner stock fs
+      match updateFieldInList fid fUpdate fs with
+      | .ok fs' => .ok (f :: fs')
+      | .error e => .error e
+
+private theorem updateFieldInList_length
+    (fid : FieldId) (fUpdate : FieldRecord → Except String FieldRecord)
+    (fields fields' : List FieldRecord)
+    (h : updateFieldInList fid fUpdate fields = .ok fields') :
+    fields'.length = fields.length := by
+  induction fields generalizing fields' with
+  | nil =>
+    cases h
+  | cons f fs ih =>
+    unfold updateFieldInList at h
+    split at h
+    · cases hUp : fUpdate f with
+      | error e =>
+        rw [hUp] at h
+        cases h
+      | ok f' =>
+        rw [hUp] at h
+        cases h
+        rfl
+    · cases hRec : updateFieldInList fid fUpdate fs with
+      | error e =>
+        rw [hRec] at h
+        cases h
+      | ok fs' =>
+        rw [hRec] at h
+        cases h
+        simp only [List.length_cons, ih fs' hRec]
 
 private def peaceBlockForAttack (st : WorldState) (attacker : PlayerId) (fid : FieldId) : PeaceBlock :=
   let targetOwner :=
@@ -1036,6 +1094,196 @@ private def peaceBlockForAttack (st : WorldState) (attacker : PlayerId) (fid : F
     | .proposed _ | .queuedForRatification _ _ _ | .broken _ _ _ | .aborted _ _ | .rejected _ =>
       false
   if blocked then .blockedByTreaty else .allowed
+
+private def mkChronicleEntry (st : WorldState) (detail : String) : NonEmptyText :=
+  let cal := st.clock.calendar
+  NonEmptyText.prependLiteral "Day "
+    s!"{cal.totalDays.val} [{seasonUpperStr cal.season}]: {detail}"
+
+private def appendChronicle (st : WorldState) (detail : String) : WorldState :=
+  { st with worldLog := pushWorldLog st.worldLog (mkChronicleEntry st detail) }
+
+private def popQueueIfInBattle (f : FieldRecord) : AttackerQueue :=
+  match f.phase with
+  | .battle _ =>
+    match f.attackerQueue.popNext with
+    | .popped _ rest => rest
+    | .empty => f.attackerQueue
+  | .produce | .yield | .wildEcology => f.attackerQueue
+
+private def resolveBattleOnField
+    (season : Season) (outcome : BattleOutcomeDto) (loot : Stone) (f : FieldRecord) :
+    Except String (FieldRecord × String) :=
+  match outcome with
+  | .inProgress =>
+    .error "cannot resolve battle with inProgress outcome"
+  | .attackerWins =>
+    let (attackerOwner, nextQueue) :=
+      match f.attackerQueue.popNext with
+      | .popped sq rest => (sq.owner, rest)
+      | .empty =>
+        let fallback := if f.owner == mkPlayer 1 then mkPlayer 2 else mkPlayer 1
+        (fallback, f.attackerQueue)
+    let nextPhase := deriveIdlePhase attackerOwner f.primaryElement season
+    let (nextSilo, _overflow) := Silo.deposit f.stronghold.silo loot
+    let nextField : FieldRecord := {
+      f with
+      owner := attackerOwner
+      phase := nextPhase
+      attackerQueue := nextQueue
+      stronghold := {
+        f.stronghold with
+        owner := attackerOwner
+        silo := nextSilo
+      }
+    }
+    .ok (nextField, s!"Field #{f.id.val} conquered by {ownerLabel attackerOwner} (+{loot.weight.val} loot)")
+  | .defenderWins =>
+    let nextQueue := popQueueIfInBattle f
+    let nextPhase := deriveIdlePhase f.owner f.primaryElement season
+    let (nextSilo, _overflow) := Silo.deposit f.stronghold.silo loot
+    let nextField : FieldRecord := {
+      f with
+      phase := nextPhase
+      attackerQueue := nextQueue
+      stronghold := { f.stronghold with silo := nextSilo }
+    }
+    .ok (nextField, s!"Field #{f.id.val} defended by {ownerLabel f.owner} (+{loot.weight.val} loot)")
+  | .worldWins =>
+    let nextQueue := popQueueIfInBattle f
+    let nextPhase := deriveIdlePhase PlayerId.world f.primaryElement season
+    let nextField : FieldRecord := {
+      f with
+      owner := PlayerId.world
+      phase := nextPhase
+      attackerQueue := nextQueue
+      stronghold := { f.stronghold with owner := PlayerId.world }
+    }
+    .ok (nextField, s!"Field #{f.id.val} reclaimed by Wild World")
+
+private def aiWeaponKind (seed : Nat) : WeaponKind :=
+  match seed % 4 with
+  | 0 => .sword
+  | 1 => .bow
+  | 2 => .glove
+  | _ => .wand
+
+private def aiForgeNeed : Element → Stone
+  | .earth => mkStone 32 8 0 4
+  | .fire  => mkStone 4 32 8 0
+  | .wind  => mkStone 0 4 32 8
+  | .ice   => mkStone 8 0 4 32
+
+private def aiFeedFieldsSafe
+    (aiPlayer : PlayerId) : List FieldRecord → List FieldRecord × List FieldId
+  | [] => ([], [])
+  | f :: fs =>
+    let (rest, fedIds) := aiFeedFieldsSafe aiPlayer fs
+    if f.owner == aiPlayer && !f.stronghold.garrisonScients.isEmpty &&
+       f.stronghold.silo.stock.weight.val ≥ 260 then
+      match feedScients f.stronghold.silo f.stronghold.garrisonScients with
+      | .allFed rem =>
+        if rem.stock.weight.val ≥ 120 then
+          ({ f with stronghold := { f.stronghold with silo := rem } } :: rest, f.id :: fedIds)
+        else
+          (f :: rest, fedIds)
+      | .starved _ _ _ =>
+        (f :: rest, fedIds)
+    else
+      (f :: rest, fedIds)
+
+private def aiForgeFirstSurplus
+    (aiPlayer : PlayerId) (dayVal : Nat) :
+    List FieldRecord → List FieldRecord × Option (FieldId × WeaponKind)
+  | [] => ([], none)
+  | f :: fs =>
+    if f.owner == aiPlayer &&
+       f.stronghold.factories.contains .armory &&
+       f.stronghold.silo.stock.weight.val ≥ 180 &&
+       f.stronghold.armoryWeapons.length < 12 then
+      let kind := aiWeaponKind (dayVal + f.id.val)
+      let need := aiForgeNeed f.primaryElement
+      match forgeWeapon f.stronghold kind f.primaryElement need with
+      | .ok sh' => ({ f with stronghold := sh' } :: fs, some (f.id, kind))
+      | .error _ =>
+        let (rest, forged) := aiForgeFirstSurplus aiPlayer dayVal fs
+        (f :: rest, forged)
+    else
+      let (rest, forged) := aiForgeFirstSurplus aiPlayer dayVal fs
+      (f :: rest, forged)
+
+private def aiSelectAttackTarget (st : WorldState) (aiPlayer : PlayerId) : Option FieldId :=
+  let alreadyQueued :=
+    st.fields.any fun f => f.attackerQueue.entries.any fun sq => sq.owner == aiPlayer
+  if alreadyQueued then
+    none
+  else
+    let ownedIds := (st.fields.filter (fun f => f.owner == aiPlayer)).map (·.id)
+    let total := st.fields.length
+    let adjIds := ownedIds.flatMap (fun fid => neighborsOfFieldId fid total)
+    let candidates := st.fields.filter fun f =>
+      adjIds.contains f.id &&
+      f.owner != aiPlayer &&
+      !fieldInBattle f &&
+      f.attackerQueue.entries.length < maxAttackerQueue &&
+      peaceBlockForAttack st aiPlayer f.id == .allowed
+    let preferred := candidates.filter (fun f => f.owner != PlayerId.world)
+    let pool := if preferred.isEmpty then candidates else preferred
+    if pool.isEmpty then
+      none
+    else
+      let idx := st.clock.calendar.totalDays.val % pool.length
+      (pool[idx]?).map (·.id)
+
+private def runWorldAi (st : WorldState) (aiPlayer : PlayerId) : WorldState :=
+  let dayVal := st.clock.calendar.totalDays.val
+  let (fedFields, fedIds) := aiFeedFieldsSafe aiPlayer st.fields
+  let (forgedFields, forgedInfo) := aiForgeFirstSurplus aiPlayer dayVal fedFields
+  let st1 : WorldState := { st with fields := forgedFields }
+  let feedNotes : List String :=
+    match fedIds with
+    | [] => []
+    | ids =>
+      let labels := ids.map (fun fid => s!"#{fid.val}")
+      [s!"{ownerLabel aiPlayer} fed garrison at {String.intercalate ", " labels}"]
+  let forgeNotes : List String :=
+    match forgedInfo with
+    | none => []
+    | some (fid, kind) =>
+      [s!"{ownerLabel aiPlayer} forged {weaponKindTitle kind} at Field #{fid.val}"]
+  let (st2, attackNotes, steppedViaWorld) :=
+    match aiSelectAttackTarget st1 aiPlayer with
+    | none => (st1, [], false)
+    | some targetFid =>
+      let sqNat := 100 + dayVal + targetFid.val
+      let sqId :=
+        match ActionCount.parse sqNat with
+        | .ok c => c
+        | .error _ => mkCount 100
+      let sq : QueuedSquad := {
+        owner := aiPlayer
+        squadId := sqId
+        enqueuedDay := st1.clock.calendar.totalDays
+      }
+      match stepWorld st1 (.enqueueAttack targetFid sq .allowed) with
+      | .ok (stNext, _effects) =>
+        (stNext, [s!"{ownerLabel aiPlayer} marshaled attack on Field #{targetFid.val}"], true)
+      | .error _ => (st1, [], false)
+  let allNotes := feedNotes ++ forgeNotes ++ attackNotes
+  if allNotes.isEmpty then
+    st
+  else
+    let stSeq := if steppedViaWorld then st2 else { st2 with seq := st2.seq.nextCapped }
+    appendChronicle stSeq (String.intercalate "; " allNotes)
+
+private def setFirstOwnerSiloStock
+    (owner : PlayerId) (stock : Stone) : List FieldRecord → List FieldRecord
+  | [] => []
+  | f :: fs =>
+    if f.owner = owner then
+      { f with stronghold := { f.stronghold with silo := ⟨stock⟩ } } :: fs
+    else
+      f :: setFirstOwnerSiloStock owner stock fs
 
 private def nextContractId (st : WorldState) : ActionCount :=
   let maxId := st.contracts.foldl (fun acc c => Nat.max acc (contractProposalOf c).id.val) 0
@@ -1139,6 +1387,33 @@ def stepWorldCmd (st : WorldState) (actorPlayerId : PlayerId) (cmd : WorldCmd) :
       match stepWorld st (.advanceDay nextTs) with
       | .error ref => errResp st (worldRefusalMsg ref)
       | .ok (st', _effects) => okResp st' actorPlayerId
+  | .resolveBattleOutcome fid outcome loot =>
+    match st.victory with
+    | .generationElapsed _ | .majorityClaimed _ | .lastPlayerStanding _ =>
+      errResp st (worldRefusalMsg .worldAlreadyEnded)
+    | .ongoing =>
+      let season := st.clock.calendar.season
+      match st.fields.find? (fun f => f.id == fid) with
+      | none => errResp st s!"field #{fid.val} not found"
+      | some targetField =>
+        match resolveBattleOnField season outcome loot targetField with
+        | .error msg => errResp st msg
+        | .ok (resolvedField, note) =>
+          match updateFieldInList fid (fun _ => .ok resolvedField) st.fields with
+          | .error msg => errResp st msg
+          | .ok nextFields =>
+            let st' := appendChronicle { st with seq := st.seq.nextCapped, fields := nextFields } note
+            okResp st' actorPlayerId
+  | .stepWorldAi aiPlayer =>
+    if aiPlayer = PlayerId.world then
+      errResp st "world player cannot run player AI"
+    else
+      match st.victory with
+      | .generationElapsed _ | .majorityClaimed _ | .lastPlayerStanding _ =>
+        errResp st (worldRefusalMsg .worldAlreadyEnded)
+      | .ongoing =>
+        let st' := runWorldAi st aiPlayer
+        okResp st' actorPlayerId
   | .claimStarterStronghold =>
     if actorPlayerId = PlayerId.world then
       errResp st "world player cannot claim a starter stronghold"
@@ -1147,7 +1422,9 @@ def stepWorldCmd (st : WorldState) (actorPlayerId : PlayerId) (cmd : WorldCmd) :
     else
       match claimFirstWildField actorPlayerId st.clock.calendar.season st.fields with
       | some nextFields =>
-        let st' := { st with seq := st.seq.nextCapped, fields := nextFields }
+        let st' := appendChronicle
+          { st with seq := st.seq.nextCapped, fields := nextFields }
+          s!"{ownerLabel actorPlayerId} claimed a starter stronghold"
         okResp st' actorPlayerId
       | none =>
         okResp st actorPlayerId
@@ -1161,7 +1438,9 @@ def stepWorldCmd (st : WorldState) (actorPlayerId : PlayerId) (cmd : WorldCmd) :
         | .error e => .error (strongholdErrMsg e)) st.fields with
     | .error msg => errResp st msg
     | .ok nextFields =>
-      let st' := { st with seq := st.seq.nextCapped, fields := nextFields }
+      let st' := appendChronicle
+        { st with seq := st.seq.nextCapped, fields := nextFields }
+        s!"{ownerLabel actorPlayerId} forged {weaponKindTitle kind} at Field #{fid.val}"
       okResp st' actorPlayerId
   | .feedGarrison fid =>
     match updateFieldInList fid (fun f =>
@@ -1175,7 +1454,9 @@ def stepWorldCmd (st : WorldState) (actorPlayerId : PlayerId) (cmd : WorldCmd) :
           .ok { f with stronghold := { f.stronghold with silo := rem, garrisonScients := survivors } }) st.fields with
     | .error msg => errResp st msg
     | .ok nextFields =>
-      let st' := { st with seq := st.seq.nextCapped, fields := nextFields }
+      let st' := appendChronicle
+        { st with seq := st.seq.nextCapped, fields := nextFields }
+        s!"{ownerLabel actorPlayerId} fed garrison at Field #{fid.val}"
       okResp st' actorPlayerId
   | .enqueueAttack fid squadId =>
     let peace := peaceBlockForAttack st actorPlayerId fid
@@ -1186,7 +1467,9 @@ def stepWorldCmd (st : WorldState) (actorPlayerId : PlayerId) (cmd : WorldCmd) :
     }
     match stepWorld st (.enqueueAttack fid sq peace) with
     | .error ref => errResp st (worldRefusalMsg ref)
-    | .ok (st', _effects) => okResp st' actorPlayerId
+    | .ok (st', _effects) =>
+      let stLogged := appendChronicle st' s!"{ownerLabel actorPlayerId} marshaled attack on Field #{fid.val}"
+      okResp stLogged actorPlayerId
   | .proposeContract name recipient clause durationDays =>
     let proposal : ContractProposal := {
       id := nextContractId st
@@ -1313,5 +1596,31 @@ theorem defaultDemoWorld_field_count : defaultDemoWorld.fields.length = 16 := by
 /-- Enforces: INV-WLD-DISPATCH-02 (getState never mutates WorldState) -/
 theorem stepWorldCmd_getState_preserves_state (st : WorldState) (actor : PlayerId) :
     (stepWorldCmd st actor .getState).1 = st := rfl
+
+/-- Enforces: INV-WLD-DISPATCH-03 (resolveBattleOutcome always preserves field count) -/
+theorem stepWorldCmd_resolveBattleOutcome_preserves_field_count
+    (st : WorldState) (actor : PlayerId) (fid : FieldId)
+    (outcome : BattleOutcomeDto) (loot : Stone) :
+    (stepWorldCmd st actor (.resolveBattleOutcome fid outcome loot)).1.fields.length =
+      st.fields.length := by
+  unfold stepWorldCmd
+  dsimp only
+  cases hvic : st.victory with
+  | generationElapsed _ | majorityClaimed _ | lastPlayerStanding _ =>
+    rfl
+  | ongoing =>
+    dsimp only
+    cases hFind : st.fields.find? (fun f => f.id == fid) with
+    | none => rfl
+    | some targetField =>
+      dsimp only
+      cases hRes : resolveBattleOnField st.clock.calendar.season outcome loot targetField with
+      | error _ => rfl
+      | ok pair =>
+        dsimp only
+        cases hUpd : updateFieldInList fid (fun _ => .ok pair.1) st.fields with
+        | error _ => rfl
+        | ok nextFields =>
+          exact updateFieldInList_length fid (fun _ => .ok pair.1) st.fields nextFields hUpd
 
 end Equanimity.Wire.WorldDispatch
