@@ -47,11 +47,15 @@ const HUD_CSS = `
 
   position: fixed;
   inset: 0;
+  width: 100%;
+  max-width: 100vw;
   height: 100vh;
   height: 100dvh;
+  overflow: hidden;
   z-index: 40;
   display: grid;
-  grid-template-rows: auto 1fr auto;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr) auto;
   gap: 8px;
   padding: max(10px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
   pointer-events: none;
@@ -78,6 +82,7 @@ const HUD_CSS = `
   flex-direction: column;
   gap: 6px;
   min-width: 0;
+  max-width: 100%;
 }
 
 .eq-hud-topbar {
@@ -85,6 +90,9 @@ const HUD_CSS = `
   display: flex;
   flex-direction: column;
   gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
   padding: 8px 10px;
   border-radius: 0;
   border: 1px solid var(--eq-border);
@@ -96,6 +104,8 @@ const HUD_CSS = `
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .eq-hud-pill {
@@ -582,6 +592,8 @@ const HUD_CSS = `
   flex-direction: column;
   align-items: flex-end;
   gap: 6px;
+  min-width: 0;
+  max-width: 100%;
   pointer-events: none;
 }
 
@@ -1120,7 +1132,7 @@ const HUD_CSS = `
 @media (max-width: 768px), (max-height: 540px) {
   .eq-hud-root {
     gap: 6px;
-    padding: max(6px, env(safe-area-inset-top)) max(6px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom)) max(6px, env(safe-area-inset-left));
+    padding: max(6px, env(safe-area-inset-top)) max(6px, env(safe-area-inset-right)) max(18px, env(safe-area-inset-bottom)) max(6px, env(safe-area-inset-left));
   }
 
   .eq-hud-topbar {
@@ -1220,6 +1232,9 @@ const HUD_CSS = `
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
+  .eq-hud-actionbar[data-must-pass="true"] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 
   .eq-hud-quick-targets {
     grid-column: 1 / -1;
@@ -1255,6 +1270,16 @@ const HUD_CSS = `
     grid-column: 1 / -1;
     min-width: 0;
   }
+
+  .eq-hud-btn-confirm:disabled {
+    display: none;
+  }
+
+  .eq-hud-btn-pass-prompt {
+    grid-column: 1 / -1;
+    min-height: 48px;
+    font-size: 12px;
+  }
 }
 
 @media (max-height: 540px) and (min-width: 769px) {
@@ -1266,7 +1291,7 @@ const HUD_CSS = `
   .eq-hud-actionbar {
     width: 100%;
     flex-wrap: nowrap;
-    justify-content: flex-end;
+    justify-content: safe flex-end;
     overflow-x: auto;
     scrollbar-width: none;
   }
@@ -1339,6 +1364,7 @@ export class DomBattleHud implements BattleHudSurface {
   private readonly inspector: UnitInspectorPanel;
 
   private readonly previewStripEl: HTMLDivElement;
+  private readonly actionBarEl: HTMLElement;
   private readonly quickTargetsWrap: HTMLDivElement;
   private readonly confirmBtn: HTMLButtonElement;
   private readonly passBtn: HTMLButtonElement;
@@ -1711,6 +1737,7 @@ export class DomBattleHud implements BattleHudSurface {
     const actionBar = document.createElement("footer");
     actionBar.className = "eq-hud-actionbar";
     actionBar.setAttribute("aria-label", "Battle actions");
+    this.actionBarEl = actionBar;
 
     this.quickTargetsWrap = document.createElement("div");
     this.quickTargetsWrap.className = "eq-hud-quick-targets";
@@ -1884,6 +1911,7 @@ export class DomBattleHud implements BattleHudSurface {
 
     this.confirmBtn.textContent = formatConfirmActionLabel(pendingAction);
     this.confirmBtn.disabled = !this.canSubmit || pendingAction === null;
+    this.actionBarEl.dataset["mustPass"] = mustPassNow ? "true" : "false";
     this.passBtn.disabled = !this.canSubmit;
     this.passBtn.classList.toggle("eq-hud-btn-pass-prompt", mustPassNow);
     this.passBtn.textContent = mustPassNow ? "Pass (End Turn)" : "Pass";
