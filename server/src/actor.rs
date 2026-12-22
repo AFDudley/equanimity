@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -145,6 +145,7 @@ impl SingleThreadBattleActor {
                     store,
                     kernel,
                     snapshots: HashMap::new(),
+                    hydrated_matches: HashSet::new(),
                     events_tx: thread_events_tx,
                 };
                 state.run_loop(cmd_rx);
@@ -176,6 +177,7 @@ struct ActorState<S, K> {
     store: S,
     kernel: K,
     snapshots: HashMap<u64, BattleSnapshotView>,
+    hydrated_matches: HashSet<u64>,
     events_tx: broadcast::Sender<ServerEnvelope>,
 }
 
@@ -245,7 +247,58 @@ where
         }
     }
 
+    fn hydrate_kernel_for_match(&mut self, match_id: u64) -> Result<(), WireRefusal> {
+        if self.hydrated_matches.contains(&match_id) {
+            return Ok(());
+        }
+        let events = self.store.load_events_since(match_id, 0).map_err(|e| {
+            WireRefusal::InvalidCommand {
+                reason: format!("failed to load persisted events for hydration: {e}"),
+            }
+        })?;
+        if events.is_empty() {
+            self.hydrated_matches.insert(match_id);
+            return Ok(());
+        }
+
+        // Probe current in-memory kernel sequence (0 after fresh process restart; >0 if same-process test already stepped it).
+        let kernel_seq: u64 = encode_cbor(&BattleCommand::SyncSince {
+            match_id,
+            since_seq: 0,
+        })
+        .ok()
+        .and_then(|cbor| self.kernel.step_battle_cbor(&cbor).ok())
+        .and_then(|resp| decode_cbor::<ServerEnvelope>(&resp).ok())
+        .and_then(|env| match env {
+            ServerEnvelope::Snapshot { view } => Some(view.seq),
+            _ => None,
+        })
+        .unwrap_or(0);
+
+        let mut last_view: Option<BattleSnapshotView> = None;
+        for ev in &events {
+            if ev.seq <= kernel_seq {
+                continue;
+            }
+            let resp_cbor = self.kernel.step_battle_cbor(&ev.payload_cbor)?;
+            let env: ServerEnvelope = decode_cbor(&resp_cbor)?;
+            match env {
+                ServerEnvelope::Snapshot { view } => last_view = Some(view),
+                ServerEnvelope::Refusal { err } => return Err(err),
+                ServerEnvelope::HandshakeOk { .. } => {}
+            }
+        }
+        if let Some(view) = last_view {
+            self.snapshots.insert(match_id, view);
+        }
+        self.hydrated_matches.insert(match_id);
+        Ok(())
+    }
+
     fn step_and_commit(&mut self, match_id: u64, cmd: &BattleCommand) -> ServerEnvelope {
+        if let Err(err) = self.hydrate_kernel_for_match(match_id) {
+            return ServerEnvelope::Refusal { err };
+        }
         let cmd_cbor = match encode_cbor(cmd) {
             Ok(bytes) => bytes,
             Err(err) => return ServerEnvelope::Refusal { err },
@@ -864,5 +917,58 @@ mod tests {
             })
             .await;
         assert!(matches!(missing, ServerEnvelope::Refusal { .. }));
+    }
+
+    #[tokio::test]
+    async fn step_after_restart_hydrates_kernel_from_persisted_events() {
+        let store = MockStore::default();
+        let cmd1_cbor = encode_cbor(&BattleCommand::SubmitAction {
+            match_id: 55,
+            actor: 1,
+            action: PlyAction::Pass,
+        })
+        .expect("encode cmd1");
+        let cmd2_cbor = encode_cbor(&BattleCommand::SubmitAction {
+            match_id: 55,
+            actor: 2,
+            action: PlyAction::Pass,
+        })
+        .expect("encode cmd2");
+        {
+            let mut st = store.state.lock().expect("lock poisoned");
+            st.events.push(StoredEvent {
+                seq: 1,
+                match_id: 55,
+                wall_ts_ms: 1_000,
+                payload_cbor: cmd1_cbor,
+            });
+            st.events.push(StoredEvent {
+                seq: 2,
+                match_id: 55,
+                wall_ts_ms: 2_000,
+                payload_cbor: cmd2_cbor,
+            });
+        }
+
+        // Fresh cold kernel (seq 0) + persisted store (seq 2): submitting a 3rd command must
+        // hydrate the 2 persisted events into the kernel first, yielding seq 3!
+        let kernel = MockKernel::new(true);
+        let handle = SingleThreadBattleActor::spawn_default(store, kernel)
+            .map_err(|e| e.0)
+            .expect("actor spawns");
+
+        let env = handle
+            .submit_command(BattleCommand::SubmitAction {
+                match_id: 55,
+                actor: 1,
+                action: PlyAction::Pass,
+            })
+            .await;
+        assert_eq!(
+            env,
+            ServerEnvelope::Snapshot {
+                view: sample_snapshot(55, 3),
+            }
+        );
     }
 }

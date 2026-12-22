@@ -3,6 +3,7 @@ import { WebGLHexSurface } from "./hex/renderer";
 import { WebGLJuiceDispatcher } from "./juice/effects";
 import { EquanimityNetClient } from "./net/client";
 import { DomBattleHud } from "./ui/hud";
+import { getActiveUnitId } from "./ui/preview";
 
 function boot(): void {
   const root = document.getElementById("app");
@@ -57,14 +58,13 @@ function boot(): void {
     if (snap === null || snap.outcome !== "inProgress") {
       hexSurface.setHighlightedHexes([], "move");
       hexSurface.setHighlightedHexes([], "attack");
+      hud.setLocalTurn(false);
       return;
     }
-    const activeId = snap.actionQueue[0] ?? null;
+    const activeId = getActiveUnitId(snap);
     const activeUnit = activeId === null ? undefined : snap.units.find((u) => u.id === activeId);
-    const isLocalTurn =
-      activeUnit !== undefined &&
-      activeUnit.owner === localPlayerId &&
-      (selectedUnitId === null || selectedUnitId === activeId);
+    const isLocalTurn = activeUnit !== undefined && activeUnit.owner === localPlayerId;
+    hud.setLocalTurn(isLocalTurn);
     if (!isLocalTurn) {
       hexSurface.setHighlightedHexes([], "move");
       hexSurface.setHighlightedHexes([], "attack");
@@ -81,7 +81,7 @@ function boot(): void {
 
   const submitPlyAction = (action: PlyAction): void => {
     const snap = net.getState().snapshot;
-    const actorId = snap?.actionQueue[0] ?? selectedUnitId ?? 1;
+    const actorId = getActiveUnitId(snap) ?? selectedUnitId ?? 1;
     const actor = snap?.units.find((u) => u.id === actorId);
     if (actor !== undefined) {
       if (action.tag === "targetBow") {
@@ -131,7 +131,7 @@ function boot(): void {
         (lastSnapshot === null || state.snapshot.seq !== lastSnapshot.seq) &&
         state.snapshot.actionQueue.length > 0
       ) {
-        selectedUnitId = state.snapshot.actionQueue[0] ?? null;
+        selectedUnitId = getActiveUnitId(state.snapshot);
       }
       lastSnapshot = state.snapshot;
       refreshHighlights();

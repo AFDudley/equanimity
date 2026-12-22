@@ -873,6 +873,7 @@ export class DomBattleHud implements BattleHudSurface {
   private readonly actionListeners = new Set<(action: PlyAction) => void>();
 
   private localPlayerId = 1;
+  private localTurnActive = true;
   private lastState: NetStoreState | null = null;
   private lastPropSelectedUnitId: number | null = null;
   private queuePreviewUnitId: number | null = null;
@@ -1255,7 +1256,7 @@ export class DomBattleHud implements BattleHudSurface {
 
     // Action buttons
     const isBattleEnded = snapshot !== null && snapshot.outcome !== "inProgress";
-    this.canSubmit = mismatch === null && !isBattleEnded;
+    this.canSubmit = mismatch === null && !isBattleEnded && this.localTurnActive;
 
     this.confirmBtn.textContent = formatConfirmActionLabel(pendingAction);
     this.confirmBtn.disabled = !this.canSubmit || pendingAction === null;
@@ -1330,6 +1331,10 @@ export class DomBattleHud implements BattleHudSurface {
 
   setLocalPlayerId(playerId: number): void {
     this.localPlayerId = playerId;
+  }
+
+  setLocalTurn(active: boolean): void {
+    this.localTurnActive = active;
   }
 
   attachViewControls(callbacks: {

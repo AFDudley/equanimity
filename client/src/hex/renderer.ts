@@ -10,6 +10,7 @@ import type {
   TileView,
   WeaponKind,
 } from "../generated/equanimity_wire";
+import { getActiveUnitId } from "../ui/preview";
 import {
   HEX_RADIUS,
   MAX_STONE_WEIGHT,
@@ -1270,7 +1271,7 @@ export class WebGLHexSurface implements BattleHexSurface {
 
     const inAttack = this.highlights.attack.has(key);
     const inMove = this.highlights.move.has(key);
-    const activeId = this.snapshot?.actionQueue[0] ?? null;
+    const activeId = getActiveUnitId(this.snapshot);
     const activeUnit = activeId !== null ? this.unitById.get(activeId) : undefined;
     const occupant = this.unitAtHex.get(key);
 
@@ -1396,7 +1397,7 @@ export class WebGLHexSurface implements BattleHexSurface {
     const posH = new Float32Array(n * 3);
     const comp = new Float32Array(n * 4);
     const flags = new Float32Array(n * 4);
-    const activeUnitId = this.snapshot?.actionQueue[0] ?? null;
+    const activeUnitId = getActiveUnitId(this.snapshot);
 
     for (let i = 0; i < n; i++) {
       const tile = this.tileList[i]!;
@@ -1659,7 +1660,7 @@ export class WebGLHexSurface implements BattleHexSurface {
       const rimScale = useRetro ? (retroShaderMode === 2 ? 0.95 : 1.15) : dpr;
       // Keep team silhouette rim crisp even at close zoom (min 1.1px) so friend vs foe reads instantly!
       const outlinePx = (1.15 + (2.3 - 1.15) * distFactor) * rimScale;
-      const activeUnitId = this.snapshot.actionQueue[0] ?? null;
+      const activeUnitId = getActiveUnitId(this.snapshot);
 
       const drawMesh = (
         mesh: LoadedMesh | undefined,
