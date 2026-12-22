@@ -458,7 +458,7 @@ export interface TileDefenseSummary {
 
 export function describeTileDefense(comp: StoneDto): TileDefenseSummary {
   const weight = comp.earth + comp.fire + comp.wind + comp.ice;
-  if (weight >= 270) {
+  if (weight >= 420) {
     return { weight, tierLabel: "FORTRESS", tone: "shield" };
   }
   if (weight >= 220) {

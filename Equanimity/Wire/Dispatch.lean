@@ -101,15 +101,21 @@ private def demoTileComp (h : HexCube) : Stone :=
   let ay := h.y.val.natAbs
   let az := h.z.val.natAbs
   let ring := max ax (max ay az)
-  let base := 18 + (8 - ring) * 6
-  let e := base + (if h.x.val ≤ 0 then 28 else 8) + ((ax * 7 + az * 3) % 16)
-  let f := base + (if h.z.val ≥ 0 then 24 else 6) + ((ay * 5 + ax * 3) % 14)
-  let w := base + (if h.x.val ≥ 0 then 26 else 6) + ((az * 7 + ay * 3) % 14)
-  let i := base + (if h.z.val ≤ 0 then 24 else 8) + ((ax * 3 + ay * 7) % 14)
-  { earth := elemClamp e
-    fire  := elemClamp f
-    wind  := elemClamp w
-    ice   := elemClamp i }
+  -- Deterministic undulating terrain ridges & valleys so every tile has clear visual & tactical contrast
+  let ridge := ((ax * 5 + ay * 3 + az * 7) % 5) * 14
+  let isValley := ring ≥ 3 && ((ax + az * 2) % 4 == 0)
+  -- Central luminous nexus (ring 0..2): all 4 elements converge into tall high-defense white/prismatic monoliths
+  let centerBoost := if ring ≤ 1 then 150 else if ring == 2 then 85 else 0
+  -- 4 pure elemental quadrant/lobe concentrations (opposites stay near 0 outside center so colors stay vivid!)
+  let eLobe := if h.x.val < 0 then 95 + ax * 22 + ridge else if h.x.val == 0 && h.y.val > 0 then 70 else 0
+  let wLobe := if h.x.val > 0 then 95 + ax * 22 + ridge else if h.x.val == 0 && h.y.val < 0 then 70 else 0
+  let fLobe := if h.z.val > 0 then 95 + az * 22 + ridge else if h.z.val == 0 && h.y.val < 0 then 65 else 0
+  let iLobe := if h.z.val < 0 then 95 + az * 22 + ridge else if h.z.val == 0 && h.y.val > 0 then 65 else 0
+  let scale (n : Nat) : Nat := if isValley then n / 4 else n
+  { earth := elemClamp (scale (centerBoost + eLobe))
+    fire  := elemClamp (scale (centerBoost + fLobe))
+    wind  := elemClamp (scale (centerBoost + wLobe))
+    ice   := elemClamp (scale (centerBoost + iLobe)) }
 
 private def demoTiles : List BattleTile :=
   allFieldHexes.map (fun h => { pos := h, comp := demoTileComp h })

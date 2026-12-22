@@ -89,10 +89,10 @@ const ELEM_RGB: Readonly<Record<Element, readonly [number, number, number]>> = {
 };
 
 const EATON_PLATES: Readonly<Record<Element, readonly [number, number, number]>> = {
-  earth: [0.48, 0.40, 0.02],
-  fire:  [0.46, 0.04, 0.30],
-  wind:  [0.04, 0.42, 0.18],
-  ice:   [0.02, 0.14, 0.50],
+  earth: [0.80, 0.58, 0.02],
+  fire:  [0.84, 0.08, 0.44],
+  wind:  [0.06, 0.80, 0.38],
+  ice:   [0.04, 0.54, 0.88],
 };
 
 const NESCIENT_MESH_BY_ELEM: Readonly<Record<Element, string>> = {
@@ -231,17 +231,17 @@ float hexNormDist(vec2 p) {
 }
 
 void main() {
-  vec3 baseAdd = clamp(
-    uColE * pow(vComp.x, 0.88) +
-    uColF * pow(vComp.y, 0.88) +
-    uColW * pow(vComp.z, 0.88) +
-    uColI * pow(vComp.w, 0.88),
-    0.0, 1.0
-  );
+  vec3 rawAdd =
+    uColE * pow(vComp.x, 0.78) +
+    uColF * pow(vComp.y, 0.78) +
+    uColW * pow(vComp.z, 0.78) +
+    uColI * pow(vComp.w, 0.78);
+  // Soft additive shoulder: pure elements stay blazingly vivid; 3-4 stacked elements bloom cleanly toward white!
+  vec3 baseAdd = rawAdd / (vec3(1.0) + rawAdd * 0.42);
 
   vec3 color;
   if (vIsTop > 0.5) {
-    float off = 0.08;
+    float off = 0.115;
     vec2 dirs[4];
     dirs[0] = vec2(-0.7071,  0.7071);
     dirs[1] = vec2(-0.7071, -0.7071);
@@ -250,27 +250,28 @@ void main() {
     vec3 cols[4]; cols[0] = uColE; cols[1] = uColF; cols[2] = uColW; cols[3] = uColI;
     float vals[4]; vals[0] = vComp.x; vals[1] = vComp.y; vals[2] = vComp.z; vals[3] = vComp.w;
 
-    vec3 acc = vec3(0.015, 0.015, 0.022);
+    vec3 accRaw = vec3(0.022, 0.024, 0.032);
     for (int k = 0; k < 4; k++) {
-      if (vals[k] <= 0.002) continue;
-      float d = hexNormDist(vLocal - dirs[k] * off * (0.40 + 0.60 * vals[k]));
-      float inside = 1.0 - smoothstep(0.935, 0.965, d);
-      acc += cols[k] * pow(vals[k], 0.88) * inside;
+      if (vals[k] <= 0.01) continue;
+      float d = hexNormDist(vLocal - dirs[k] * off * (0.35 + 0.65 * vals[k]));
+      float inside = 1.0 - smoothstep(0.915, 0.948, d);
+      accRaw += cols[k] * pow(vals[k], 0.78) * inside;
     }
+    vec3 acc = accRaw / (vec3(1.0) + accRaw * 0.42);
 
     float ang = atan(vLocal.y, vLocal.x) + 0.52359877;
     float parity = mod(floor(mod(ang, 6.2831853) / 1.04719755), 2.0);
-    acc *= mix(0.86, 1.04, parity);
+    acc *= mix(0.88, 1.06, parity);
 
     float dHex = hexNormDist(vLocal);
-    float rim = smoothstep(0.955, 0.99, dHex);
-    color = mix(acc, vec3(0.92, 0.91, 0.88) * 0.45, rim * 0.65);
+    float rim = smoothstep(0.945, 0.988, dHex);
+    color = mix(acc, mix(acc * 1.35 + vec3(0.18), vec3(0.92, 0.91, 0.88), 0.35), rim * 0.58);
 
     vec3 viewV = normalize(uEyePos - vWorld);
     vec3 halfH = normalize(uSunDir + viewV);
     float topSpec = pow(max(0.0, dot(vec3(0.0, 1.0, 0.0), halfH)), 22.0);
-    color = color * (0.86 + 0.22 * clamp(uSunDir.y * 1.4, 0.0, 1.0)) + uSunCol * topSpec * 0.14;
-    color *= uBoardDim;
+    color = color * (0.92 + 0.18 * clamp(uSunDir.y * 1.4, 0.0, 1.0)) + uSunCol * topSpec * 0.14;
+    color *= mix(uBoardDim, 1.0, 0.48);
 
     // Tactical highlight bitmask: bit0(1)=legalMove (Cyan outer), bit1(2)=legalTarget (Gold lock-on), bit2(4)=weaponRange (Amber inner donut)
     int hBits = int(floor(vFlags.y + 0.5));
@@ -359,11 +360,11 @@ void main() {
     vec3 wn = normalize(vNorm);
     float ndl = max(0.0, dot(wn, uSunDir));
     float ndAnti = max(0.0, dot(wn, normalize(vec3(-uSunDir.x, 0.35, -uSunDir.z))));
-    vec3 wallBase = baseAdd * 0.45 + vec3(0.05);
-    vec3 litWall = wallBase * (uSkyCol * (0.38 + 0.32 * ndAnti) + uSunCol * (0.95 * ndl));
-    color = litWall * (0.45 + 0.55 * vYNorm);
-    color += (baseAdd * 0.22 + uSunCol * ndl * 0.16) * smoothstep(0.93, 1.0, vYNorm);
-    color *= mix(1.0, uBoardDim, 0.65);
+    vec3 wallBase = baseAdd * 0.72 + vec3(0.035);
+    vec3 litWall = wallBase * (uSkyCol * (0.42 + 0.34 * ndAnti) + uSunCol * (0.98 * ndl));
+    color = litWall * (0.42 + 0.58 * vYNorm);
+    color += (baseAdd * 0.34 + uSunCol * ndl * 0.16) * smoothstep(0.90, 1.0, vYNorm);
+    color *= mix(1.0, uBoardDim, 0.35);
   }
 
   float camD = length(uEyePos - vWorld);
