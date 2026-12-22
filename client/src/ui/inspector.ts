@@ -1,8 +1,9 @@
-import type { BattleUnitView, Element, WeaponKind } from "../generated/equanimity_wire";
+import type { BattleUnitView, Element, TileView, WeaponKind } from "../generated/equanimity_wire";
 import {
   EFWI_ELEMENTS,
   ELEMENT_VISUALS,
   computeHpPercent,
+  describeTileDefense,
   formatDirectionLabel,
   formatHex,
   formatSideLabel,
@@ -50,6 +51,8 @@ export class UnitInspectorPanel {
   private readonly slotValEl: HTMLSpanElement;
   private readonly facingValEl: HTMLSpanElement;
   private readonly posValEl: HTMLSpanElement;
+  private readonly tileDefValEl: HTMLSpanElement;
+  private readonly tileEfwiEl: HTMLDivElement;
 
   private readonly elementBars: Readonly<Record<Element, ElementBarRefs>>;
 
@@ -194,8 +197,21 @@ export class UnitInspectorPanel {
     this.slotValEl = this.appendStatCell(statsGrid, "Squad Slot");
     this.facingValEl = this.appendStatCell(statsGrid, "Facing");
     this.posValEl = this.appendStatCell(statsGrid, "Hex");
+    this.tileDefValEl = this.appendStatCell(statsGrid, "Tile Defense");
 
     this.contentEl.appendChild(statsGrid);
+
+    // Standing tile EFWI armor readout
+    const tileSection = document.createElement("div");
+    tileSection.className = "eq-hud-elem-section";
+    const tileTitle = document.createElement("div");
+    tileTitle.className = "eq-hud-section-label";
+    tileTitle.textContent = "Tile Armor (Subtracted per Element)";
+    this.tileEfwiEl = document.createElement("div");
+    this.tileEfwiEl.className = "eq-hud-tile-efwi eq-hud-mono";
+    tileSection.appendChild(tileTitle);
+    tileSection.appendChild(this.tileEfwiEl);
+    this.contentEl.appendChild(tileSection);
 
     // Elemental bars in EFWI order
     const elemSection = document.createElement("div");
@@ -292,7 +308,7 @@ export class UnitInspectorPanel {
     return { fill, value, pct };
   }
 
-  update(unit: BattleUnitView | null, isActive: boolean): void {
+  update(unit: BattleUnitView | null, isActive: boolean, standingTile: TileView | null = null): void {
     if (unit === null) {
       this.summaryEl.textContent = "No unit selected";
       this.emptyEl.hidden = false;
@@ -303,8 +319,12 @@ export class UnitInspectorPanel {
     const kindLabel = formatUnitKindLabel(unit.kind);
     const sideLabel = formatSideLabel(unit.side);
     const primaryVisual = ELEMENT_VISUALS[unit.primary];
+    const tileDesc = standingTile !== null ? describeTileDefense(standingTile.comp) : null;
 
-    this.summaryEl.textContent = `#${unit.id} · ${WEAPON_LABELS[unit.weapon]} · ${unit.hp}/${unit.maxHp}`;
+    this.summaryEl.textContent =
+      tileDesc !== null
+        ? `#${unit.id} · ${WEAPON_LABELS[unit.weapon]} · ${unit.hp}/${unit.maxHp} · TILE DEF ${tileDesc.weight}`
+        : `#${unit.id} · ${WEAPON_LABELS[unit.weapon]} · ${unit.hp}/${unit.maxHp}`;
     this.emptyEl.hidden = true;
     this.contentEl.hidden = false;
 
@@ -335,6 +355,21 @@ export class UnitInspectorPanel {
     this.slotValEl.textContent = `#${unit.squadSlot}`;
     this.facingValEl.textContent = formatDirectionLabel(unit.facing);
     this.posValEl.textContent = formatHex(unit.pos);
+    if (standingTile !== null && tileDesc !== null) {
+      this.tileDefValEl.textContent = `${tileDesc.weight} · ${tileDesc.tierLabel}`;
+      this.tileDefValEl.style.color =
+        tileDesc.tone === "shield" ? "#00E5FF" : tileDesc.tone === "dot" ? "#FF9E1B" : "#8E939E";
+      const c = standingTile.comp;
+      this.tileEfwiEl.innerHTML =
+        `<span style="color:#FF9E1B">E ${c.earth}</span>` +
+        `<span style="color:#FF338A">F ${c.fire}</span>` +
+        `<span style="color:#39FF88">W ${c.wind}</span>` +
+        `<span style="color:#00E5FF">I ${c.ice}</span>`;
+    } else {
+      this.tileDefValEl.textContent = "—";
+      this.tileDefValEl.style.color = "";
+      this.tileEfwiEl.textContent = "—";
+    }
 
     const bars = formatStoneBars(unit.comp);
     for (let i = 0; i < EFWI_ELEMENTS.length; i++) {

@@ -11,7 +11,7 @@ import { WebGLHexSurface } from "./hex/renderer";
 import { WebGLJuiceDispatcher } from "./juice/effects";
 import { EquanimityNetClient } from "./net/client";
 import { DomBattleHud } from "./ui/hud";
-import { getActiveUnitId } from "./ui/preview";
+import { findTileAtHex, getActiveUnitId } from "./ui/preview";
 
 interface QueuedPresentation {
   readonly state: NetStoreState;
@@ -181,7 +181,17 @@ function boot(): void {
   let playbackTimer: number | null = null;
 
   hexSurface.onFrameProject((anchors) => {
-    hud.syncWorldHpBars(anchors, getActiveUnitId(lastSnapshot));
+    const activeId = getActiveUnitId(lastSnapshot);
+    hud.syncWorldHpBars(anchors, activeId);
+    if (lastSnapshot !== null && pendingAction !== null && pendingAction.tag === "move") {
+      const destTile = findTileAtHex(lastSnapshot, pendingAction.dest);
+      const actUnit = activeId !== null ? lastSnapshot.units.find((u) => u.id === activeId) : undefined;
+      const origTile = actUnit !== undefined ? findTileAtHex(lastSnapshot, actUnit.pos) : null;
+      const proj = hexSurface.projectHexToScreen(pendingAction.dest, 0.95);
+      hud.syncWorldTileBadge(proj, destTile, origTile);
+    } else {
+      hud.syncWorldTileBadge(null, null, null);
+    }
   });
 
   const computeWeaponRangeHexes = (snap: BattleSnapshotView): readonly HexDto[] => {
@@ -270,6 +280,7 @@ function boot(): void {
       hexSurface.setImpactPreviewHexes([]);
       hexSurface.setAimTargetHex(null);
       hud.setActionPreview(null);
+      hud.setInspectedTile(hoveredHex !== null ? findTileAtHex(snap, hoveredHex) : null, null, false);
       return;
     }
     hexSurface.setHighlightedHexes(snap.legalMoves, "move");
@@ -280,6 +291,17 @@ function boot(): void {
     hexSurface.setAimTargetHex(aimHex);
     hexSurface.setImpactPreviewHexes(preview !== null ? preview.affectedHexes : []);
     hud.setActionPreview(preview);
+
+    // Update authoritative tile defense telemetry for Move preview or hovered/tapped tile!
+    const origTile = activeUnit !== undefined ? findTileAtHex(snap, activeUnit.pos) : null;
+    if (pendingAction !== null && pendingAction.tag === "move") {
+      hud.setInspectedTile(findTileAtHex(snap, pendingAction.dest), origTile, true);
+    } else if (hoveredHex !== null) {
+      const isMoveHover = snap.legalMoves.some((h) => hexKey(h) === hexKey(hoveredHex!));
+      hud.setInspectedTile(findTileAtHex(snap, hoveredHex), isMoveHover ? origTile : null, isMoveHover);
+    } else {
+      hud.setInspectedTile(null, null, false);
+    }
   };
 
   const refreshHud = (): void => {
@@ -505,9 +527,11 @@ function boot(): void {
       action,
     });
     pendingAction = null;
+    hoveredHex = null;
     hoveredQuickTargetId = null;
     hexSurface.setAimTargetHex(null);
     hud.setActionPreview(null);
+    hud.setInspectedTile(null, null, false);
     refreshHud();
   };
 

@@ -1592,6 +1592,7 @@ export class WebGLHexSurface implements BattleHexSurface {
     } else {
       this.selectedUnitId = null;
       this.emit({ tag: "selectUnit", unitId: null });
+      this.emit({ tag: "hoverHex", hex });
     }
     this.instanceDirty = true;
   }

@@ -13,6 +13,7 @@ import {
   type PlyAction,
   type PlyPhaseDto,
   type StoneDto,
+  type TileView,
   type WireRefusal,
 } from "../generated/equanimity_wire";
 import type { ConnectionStatus } from "../contracts";
@@ -432,6 +433,38 @@ export function findUnitById(
     }
   }
   return null;
+}
+
+export function findTileAtHex(
+  snapshot: BattleSnapshotView | null,
+  hex: HexDto | null,
+): TileView | null {
+  if (snapshot === null || hex === null) {
+    return null;
+  }
+  for (const tile of snapshot.tiles) {
+    if (tile.pos.x === hex.x && tile.pos.y === hex.y && tile.pos.z === hex.z) {
+      return tile;
+    }
+  }
+  return null;
+}
+
+export interface TileDefenseSummary {
+  readonly weight: number;
+  readonly tierLabel: "FORTRESS" | "STRONG" | "EXPOSED";
+  readonly tone: "shield" | "dot" | "muted";
+}
+
+export function describeTileDefense(comp: StoneDto): TileDefenseSummary {
+  const weight = comp.earth + comp.fire + comp.wind + comp.ice;
+  if (weight >= 270) {
+    return { weight, tierLabel: "FORTRESS", tone: "shield" };
+  }
+  if (weight >= 220) {
+    return { weight, tierLabel: "STRONG", tone: "dot" };
+  }
+  return { weight, tierLabel: "EXPOSED", tone: "muted" };
 }
 
 export function computeHpPercent(hp: number, maxHp: number): number {

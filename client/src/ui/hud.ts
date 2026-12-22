@@ -4,6 +4,7 @@ import type {
   BattleSnapshotView,
   BattleUnitView,
   PlyAction,
+  TileView,
   UnitImpactPreview,
   WeaponKind,
   WireRefusal,
@@ -12,11 +13,14 @@ import type { ProjectedUnitAnchor } from "../hex/renderer";
 import { UnitInspectorPanel } from "./inspector";
 import {
   ELEMENT_VISUALS,
+  describeTileDefense,
   detectSchemaMismatch,
+  findTileAtHex,
   findUnitById,
   formatAntiStall,
   formatConfirmActionLabel,
   formatConnectionStatus,
+  formatHex,
   formatOutcomeBanner,
   formatPhaseBanner,
   formatRefusal,
@@ -632,6 +636,36 @@ const HUD_CSS = `
 .eq-hud-preview-chip[data-tone="shield"] { border-color: #00E5FF; color: #00E5FF; }
 .eq-hud-preview-chip[data-tone="heal"]   { border-color: #39FF88; color: #39FF88; }
 .eq-hud-preview-chip[data-tone="dot"]    { border-color: #FF9E1B; color: #FF9E1B; }
+.eq-hud-preview-chip[data-tone="muted"]  { border-color: var(--eq-border-strong); color: var(--eq-text-muted); }
+
+.eq-hud-tile-efwi {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+  padding: 4px 6px;
+  background: #0C0D10;
+  border: 1px solid var(--eq-border);
+  font-size: 10px;
+  font-weight: 700;
+  text-align: center;
+}
+
+.eq-world-tile-badge {
+  position: absolute;
+  transform: translate(-50%, -100%);
+  padding: 2px 7px;
+  background: rgba(5, 5, 7, 0.94);
+  border: 1px solid #00E5FF;
+  color: #EAE8E1;
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.eq-world-tile-badge[data-delta="up"]   { border-color: #39FF88; color: #39FF88; }
+.eq-world-tile-badge[data-delta="down"] { border-color: #FF5555; color: #FF6B6B; }
 
 .eq-hud-roster-impact {
   font-size: 9px;
@@ -1327,6 +1361,7 @@ export class DomBattleHud implements BattleHudSurface {
   private readonly worldOverlayEl: HTMLDivElement;
   private readonly worldHpLayerEl: HTMLDivElement;
   private readonly worldPopupLayerEl: HTMLDivElement;
+  private readonly worldTileBadgeEl: HTMLDivElement;
   private readonly worldHpNodes = new Map<number, HTMLDivElement>();
   private readonly rightRailEl: HTMLDivElement;
   private readonly railToggleBtn: HTMLButtonElement;
@@ -1383,6 +1418,9 @@ export class DomBattleHud implements BattleHudSurface {
   private queuePreviewUnitId: number | null = null;
   private pendingAction: PlyAction | null = null;
   private activePreview: ActionPreviewView | null = null;
+  private inspectedTile: TileView | null = null;
+  private moveOriginTile: TileView | null = null;
+  private inspectedIsMove = false;
   private quickTargetPreviews = new Map<number, ActionPreviewView>();
   private lastQuickTargetsKey = "";
   private hoveredQuickTargetId: number | null = null;
@@ -1478,7 +1516,11 @@ export class DomBattleHud implements BattleHudSurface {
     this.worldOverlayEl.className = "eq-world-overlay";
     this.worldHpLayerEl = document.createElement("div");
     this.worldPopupLayerEl = document.createElement("div");
+    this.worldTileBadgeEl = document.createElement("div");
+    this.worldTileBadgeEl.className = "eq-world-tile-badge";
+    this.worldTileBadgeEl.style.display = "none";
     this.worldOverlayEl.appendChild(this.worldHpLayerEl);
+    this.worldOverlayEl.appendChild(this.worldTileBadgeEl);
     this.worldOverlayEl.appendChild(this.worldPopupLayerEl);
     mount.appendChild(this.worldOverlayEl);
 
@@ -1909,7 +1951,23 @@ export class DomBattleHud implements BattleHudSurface {
       snapshot.legalMoves.length === 0 &&
       snapshot.legalTargets.length === 0;
 
-    this.confirmBtn.textContent = formatConfirmActionLabel(pendingAction);
+    let confirmLabel = formatConfirmActionLabel(pendingAction);
+    if (pendingAction !== null && pendingAction.tag === "move" && snapshot !== null) {
+      const destTile = findTileAtHex(snapshot, pendingAction.dest);
+      const actUnit = findUnitById(snapshot, getActiveUnitId(snapshot));
+      const origTile = actUnit !== null ? findTileAtHex(snapshot, actUnit.pos) : null;
+      if (destTile !== null) {
+        const destDef = describeTileDefense(destTile.comp).weight;
+        if (origTile !== null) {
+          const delta = destDef - describeTileDefense(origTile.comp).weight;
+          const sign = delta > 0 ? `+${delta}` : `${delta}`;
+          confirmLabel = `Confirm Move (${sign} DEF · ${destDef})`;
+        } else {
+          confirmLabel = `Confirm Move (DEF ${destDef})`;
+        }
+      }
+    }
+    this.confirmBtn.textContent = confirmLabel;
     this.confirmBtn.disabled = !this.canSubmit || pendingAction === null;
     this.actionBarEl.dataset["mustPass"] = mustPassNow ? "true" : "false";
     this.passBtn.disabled = !this.canSubmit;
@@ -2061,31 +2119,111 @@ export class DomBattleHud implements BattleHudSurface {
   private renderPreviewStrip(): void {
     const pv = this.activePreview;
     const snap = this.lastState?.snapshot ?? null;
-    if (pv === null || pv.impacts.length === 0 || snap === null) {
-      this.previewStripEl.hidden = true;
+    if (pv !== null && pv.impacts.length > 0 && snap !== null) {
+      this.previewStripEl.hidden = false;
+      const frag = document.createDocumentFragment();
+
+      const title = document.createElement("span");
+      title.className = "eq-hud-preview-title";
+      title.textContent = `IMPACT PREVIEW // ${pv.impacts.length} ${pv.impacts.length === 1 ? "UNIT" : "UNITS"}`;
+      frag.appendChild(title);
+
+      for (const imp of pv.impacts) {
+        const u = findUnitById(snap, imp.unitId);
+        const desc = this.describeImpact(imp, u);
+        const chip = document.createElement("span");
+        chip.className = "eq-hud-preview-chip eq-hud-mono";
+        chip.dataset["tone"] = desc.tone;
+        const isAlly = u !== null && u.owner === this.localPlayerId && u.kind !== "wildNescient";
+        const sideTag = isAlly ? (imp.kind === "heal" ? "ALLY " : "FRIENDLY FIRE ") : "";
+        const wLabel = u !== null ? ` ${u.weapon.toUpperCase()}` : "";
+        const tileNote = imp.amount === 0 || imp.tileWeight >= 240 ? ` · TILE DEF ${imp.tileWeight}` : "";
+        chip.textContent = `${sideTag}#${imp.unitId}${wLabel}: ${imp.prevHp}→${imp.nextHp} (${desc.badge}${tileNote})`;
+        frag.appendChild(chip);
+      }
+      this.previewStripEl.replaceChildren(frag);
       return;
     }
-    this.previewStripEl.hidden = false;
-    const frag = document.createDocumentFragment();
 
-    const title = document.createElement("span");
-    title.className = "eq-hud-preview-title";
-    title.textContent = `IMPACT PREVIEW // ${pv.impacts.length} ${pv.impacts.length === 1 ? "UNIT" : "UNITS"}`;
-    frag.appendChild(title);
+    // Show live tile defense & EFWI armor breakdown when hovering a tile or previewing a Move!
+    if (this.inspectedTile !== null) {
+      this.previewStripEl.hidden = false;
+      const frag = document.createDocumentFragment();
+      const destDesc = describeTileDefense(this.inspectedTile.comp);
+      const title = document.createElement("span");
+      title.className = "eq-hud-preview-title";
+      title.textContent = this.inspectedIsMove
+        ? `MOVE TILE DEF // ${formatHex(this.inspectedTile.pos)}`
+        : `TILE ${formatHex(this.inspectedTile.pos)}`;
+      frag.appendChild(title);
 
-    for (const imp of pv.impacts) {
-      const u = findUnitById(snap, imp.unitId);
-      const desc = this.describeImpact(imp, u);
-      const chip = document.createElement("span");
-      chip.className = "eq-hud-preview-chip eq-hud-mono";
-      chip.dataset["tone"] = desc.tone;
-      const isAlly = u !== null && u.owner === this.localPlayerId && u.kind !== "wildNescient";
-      const sideTag = isAlly ? (imp.kind === "heal" ? "ALLY " : "FRIENDLY FIRE ") : "";
-      const wLabel = u !== null ? ` ${u.weapon.toUpperCase()}` : "";
-      chip.textContent = `${sideTag}#${imp.unitId}${wLabel}: ${imp.prevHp}→${imp.nextHp} (${desc.badge})`;
-      frag.appendChild(chip);
+      const defChip = document.createElement("span");
+      defChip.className = "eq-hud-preview-chip eq-hud-mono";
+      if (this.inspectedIsMove && this.moveOriginTile !== null) {
+        const origWeight = describeTileDefense(this.moveOriginTile.comp).weight;
+        const delta = destDesc.weight - origWeight;
+        const sign = delta > 0 ? `+${delta}` : `${delta}`;
+        defChip.dataset["tone"] = delta > 0 ? "heal" : delta < 0 ? "damage" : destDesc.tone;
+        defChip.textContent = `DEF ${origWeight}→${destDesc.weight} (${sign} · ${destDesc.tierLabel})`;
+      } else {
+        defChip.dataset["tone"] = destDesc.tone;
+        defChip.textContent = `DEF ${destDesc.weight} · ${destDesc.tierLabel}`;
+      }
+      frag.appendChild(defChip);
+
+      const c = this.inspectedTile.comp;
+      for (const [lbl, val, col] of [
+        ["E", c.earth, "#FF9E1B"],
+        ["F", c.fire, "#FF338A"],
+        ["W", c.wind, "#39FF88"],
+        ["I", c.ice, "#00E5FF"],
+      ] as const) {
+        const ec = document.createElement("span");
+        ec.className = "eq-hud-preview-chip eq-hud-mono";
+        ec.style.borderColor = col;
+        ec.style.color = col;
+        ec.textContent = `${lbl} ${val}`;
+        frag.appendChild(ec);
+      }
+
+      this.previewStripEl.replaceChildren(frag);
+      return;
     }
-    this.previewStripEl.replaceChildren(frag);
+
+    this.previewStripEl.hidden = true;
+  }
+
+  setInspectedTile(tile: TileView | null, originTile: TileView | null, isMovePreview: boolean): void {
+    this.inspectedTile = tile;
+    this.moveOriginTile = originTile;
+    this.inspectedIsMove = isMovePreview;
+    this.renderPreviewStrip();
+  }
+
+  syncWorldTileBadge(
+    proj: { readonly x: number; readonly y: number; readonly visible: boolean } | null,
+    destTile: TileView | null,
+    originTile: TileView | null,
+  ): void {
+    if (proj === null || !proj.visible || destTile === null) {
+      this.worldTileBadgeEl.style.display = "none";
+      return;
+    }
+    const destDesc = describeTileDefense(destTile.comp);
+    let text = `DEF ${destDesc.weight} · ${destDesc.tierLabel}`;
+    let deltaTone = "flat";
+    if (originTile !== null) {
+      const origWeight = describeTileDefense(originTile.comp).weight;
+      const delta = destDesc.weight - origWeight;
+      const sign = delta > 0 ? `+${delta}` : `${delta}`;
+      text = `DEF ${destDesc.weight} (${sign})`;
+      deltaTone = delta > 0 ? "up" : delta < 0 ? "down" : "flat";
+    }
+    this.worldTileBadgeEl.style.display = "block";
+    this.worldTileBadgeEl.style.left = `${proj.x.toFixed(1)}px`;
+    this.worldTileBadgeEl.style.top = `${(proj.y - 10).toFixed(1)}px`;
+    this.worldTileBadgeEl.dataset["delta"] = deltaTone;
+    this.worldTileBadgeEl.textContent = text;
   }
 
   setActionPreview(preview: ActionPreviewView | null): void {
@@ -2169,9 +2307,11 @@ export class DomBattleHud implements BattleHudSurface {
     this.queueListEl.replaceChildren(fragment);
 
     const inspectedUnit = findUnitById(snapshot, selectedUnitId);
+    const standingTile = inspectedUnit !== null ? findTileAtHex(snapshot, inspectedUnit.pos) : null;
     this.inspector.update(
       inspectedUnit,
       inspectedUnit !== null && inspectedUnit.id === activeUnitId,
+      standingTile,
     );
     this.renderRoster(snapshot, activeUnitId);
   }
