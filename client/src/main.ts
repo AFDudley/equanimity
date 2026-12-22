@@ -37,11 +37,12 @@ function boot(): void {
   const wsUrl = params.get("ws") ?? `${wsProto}//${window.location.host}/ws/matches/${matchId}`;
 
   const net = new EquanimityNetClient({ authToken });
-  const hexSurface = new WebGLHexSurface({ container: canvasHost });
+  const hexSurface = new WebGLHexSurface({ container: canvasHost, localPlayerId });
   const juice = new WebGLJuiceDispatcher({
     onVisualVfx: (ev) => hexSurface.emitVfx(ev),
   });
   const hud = new DomBattleHud(hudHost);
+  hud.setLocalPlayerId(localPlayerId);
   hud.attachViewControls({
     onCamera: (preset) => hexSurface.setCameraPreset(preset),
     onRetro: (mode) => hexSurface.setRetroMode(mode),

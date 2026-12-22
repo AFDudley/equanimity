@@ -226,17 +226,31 @@ const HUD_CSS = `
 }
 
 .eq-hud-queue-side-dot {
-  width: 6px;
-  height: 6px;
+  width: 7px;
+  height: 7px;
   border-radius: 0;
   background: var(--eq-text-dim);
 }
-.eq-hud-queue-side-dot[data-side="attacker"] {
-  background: var(--eq-accent-attacker);
+.eq-hud-queue-side-dot[data-team="ally"] {
+  background: #F4F3EF;
 }
-.eq-hud-queue-side-dot[data-side="defender"] {
-  background: var(--eq-accent-defender);
+.eq-hud-queue-side-dot[data-team="enemy"] {
+  background: #FF2A2A;
+  transform: rotate(45deg);
 }
+.eq-hud-queue-side-dot[data-team="wild"] {
+  background: #FF9E1B;
+}
+.eq-hud-team-tag {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+.eq-hud-team-tag[data-team="ally"] { color: #F4F3EF; }
+.eq-hud-team-tag[data-team="enemy"] { color: #FF2A2A; }
+.eq-hud-team-tag[data-team="wild"] { color: #FF9E1B; }
+.eq-hud-queue-chip[data-active="true"] .eq-hud-team-tag[data-team="ally"] { color: #050507; }
+.eq-hud-queue-chip[data-active="true"] .eq-hud-queue-side-dot[data-team="ally"] { background: #00E5FF; }
 
 .eq-hud-queue-kind {
   font-size: 9px;
@@ -858,6 +872,7 @@ export class DomBattleHud implements BattleHudSurface {
 
   private readonly actionListeners = new Set<(action: PlyAction) => void>();
 
+  private localPlayerId = 1;
   private lastState: NetStoreState | null = null;
   private lastPropSelectedUnitId: number | null = null;
   private queuePreviewUnitId: number | null = null;
@@ -991,6 +1006,14 @@ export class DomBattleHud implements BattleHudSurface {
     statusRow.appendChild(this.phasePillEl);
     statusRow.appendChild(this.passStreakEl);
     statusRow.appendChild(this.stallTurnsEl);
+
+    const teamKey = document.createElement("span");
+    teamKey.className = "eq-hud-pill";
+    teamKey.innerHTML =
+      `<span style="display:inline-block;width:7px;height:7px;background:#F4F3EF"></span><span>YOU (WHITE)</span>` +
+      `<span style="color:#474B52">/</span>` +
+      `<span style="display:inline-block;width:7px;height:7px;background:#FF2A2A;transform:rotate(45deg)"></span><span style="color:#FF2A2A">ENEMY (RED)</span>`;
+    statusRow.appendChild(teamKey);
 
     const queueRow = document.createElement("div");
     queueRow.className = "eq-hud-queue-row";
@@ -1264,11 +1287,18 @@ export class DomBattleHud implements BattleHudSurface {
         chip.dataset["selected"] = unitId === selectedUnitId ? "true" : "false";
 
         if (unit !== null) {
+          const team = unit.kind === "wildNescient" ? "wild" : unit.owner === this.localPlayerId ? "ally" : "enemy";
           const sideDot = document.createElement("span");
           sideDot.className = "eq-hud-queue-side-dot";
-          sideDot.dataset["side"] = unit.side;
+          sideDot.dataset["team"] = team;
           sideDot.setAttribute("aria-hidden", "true");
           chip.appendChild(sideDot);
+
+          const teamTag = document.createElement("span");
+          teamTag.className = "eq-hud-team-tag";
+          teamTag.dataset["team"] = team;
+          teamTag.textContent = team === "ally" ? "YOU" : team === "enemy" ? "FOE" : "WILD";
+          chip.appendChild(teamTag);
 
           const kindTag = document.createElement("span");
           kindTag.className = "eq-hud-queue-kind";
@@ -1296,6 +1326,10 @@ export class DomBattleHud implements BattleHudSurface {
       inspectedUnit,
       inspectedUnit !== null && inspectedUnit.id === activeUnitId,
     );
+  }
+
+  setLocalPlayerId(playerId: number): void {
+    this.localPlayerId = playerId;
   }
 
   attachViewControls(callbacks: {

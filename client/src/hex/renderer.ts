@@ -29,6 +29,7 @@ export type RetroMode = "hd" | "n64_240" | "snes_224" | "snes_hi";
 
 export interface WebGLHexSurfaceOptions {
   readonly container: HTMLElement;
+  readonly localPlayerId?: number;
   readonly baseAssetUrl?: string;
 }
 
@@ -156,7 +157,7 @@ layout(location=2) in vec2 aLocal;
 layout(location=3) in float aIsTop;
 layout(location=4) in vec3 aInstPosH;
 layout(location=5) in vec4 aInstComp;
-layout(location=6) in vec4 aInstFlags; // x=select/hover/preview, y=highlight(0 none,1 move,2 attack,3 sextant), z=unitSide(-1 atk,0 none,+1 def), w=unitElem(0..3)
+layout(location=6) in vec4 aInstFlags; // x=select/hover/preview, y=highlight(0 none,1 move,2 attack,3 sextant), z=teamRel(+2 active ally, +1 ally, -1 enemy, +0.5 wild, 0 empty), w=unitElem(0..3)
 
 uniform mat4 uViewProj;
 uniform float uRadius;
@@ -264,8 +265,9 @@ void main() {
       color = mix(color, hCol, 0.14 + lr * 0.80);
     }
 
-    // Occupied-tile Contact Moat + directional sun cast shadow + elemental/side beacon ring
-    if (abs(vFlags.z) > 0.5) {
+    // Occupied-tile Contact Moat + directional sun cast shadow + unmistakable TEAM ring
+    // vFlags.z: +2.0 = ACTIVE ALLY, +1.0 = ALLY (YOU), -1.0 = ENEMY (FOE), +0.4 = WILD
+    if (abs(vFlags.z) > 0.2) {
       vec3 uCol = (vFlags.w < 0.5) ? vec3(1.00, 0.78, 0.16)
                 : (vFlags.w < 1.5) ? vec3(1.00, 0.22, 0.54)
                 : (vFlags.w < 2.5) ? vec3(0.18, 0.96, 0.62)
@@ -273,22 +275,39 @@ void main() {
       vec2 sunXZ = normalize(uSunDir.xz + vec2(1e-4, 0.0));
       float shadOff = clamp(0.28 * (1.0 - uSunDir.y * 0.6), 0.06, 0.30);
       float castShad = 1.0 - smoothstep(0.32, 0.76, hexNormDist(vLocal + sunXZ * shadOff));
-      float baseAO = 1.0 - smoothstep(0.36, 0.74, dHex);
-      float darkMoat = max(baseAO * 0.76, castShad * 0.82);
-      color = mix(color, vec3(0.018, 0.020, 0.030), darkMoat * (0.84 + 0.12 * uDistFactor));
+      float baseAO = 1.0 - smoothstep(0.36, 0.76, dHex);
+      float darkMoat = max(baseAO * 0.80, castShad * 0.84);
+      color = mix(color, vec3(0.015, 0.017, 0.025), darkMoat * (0.88 + 0.10 * uDistFactor));
 
-      float spill = 1.0 - smoothstep(0.12, 0.52, length(vLocal));
-      color += uCol * spill * 0.22;
+      // Element crystal spill directly under the levitation gap
+      float spill = 1.0 - smoothstep(0.10, 0.46, length(vLocal));
+      color += uCol * spill * 0.24;
 
-      float rw = 0.055 + 0.045 * uDistFactor;
-      float ring = smoothstep(0.76 - rw, 0.79 - rw, dHex) * (1.0 - smoothstep(0.84, 0.87, dHex));
-      // Defender = crisp chalk-tinted elemental ring; Attacker = warm gold/vermilion-accented ring
-      vec3 sideTint = (vFlags.z > 0.0) ? vec3(0.96, 0.98, 1.00) : vec3(1.00, 0.68, 0.30);
-      vec3 ringCol = mix(uCol, sideTint, 0.42 + 0.16 * uDistFactor);
-      color = mix(color, ringCol, ring * (0.88 + 0.12 * uDistFactor));
+      // High-contrast dark separator halo so team rings pop off blazing White 1020 peaks too
+      float sepBand = smoothstep(0.66, 0.70, dHex) * (1.0 - smoothstep(0.92, 0.96, dHex));
+      color = mix(color, vec3(0.018, 0.018, 0.024), sepBand * 0.90);
 
-      float outerDark = smoothstep(0.86, 0.88, dHex) * (1.0 - smoothstep(0.92, 0.94, dHex));
-      color = mix(color, vec3(0.02, 0.02, 0.03), outerDark * 0.82);
+      // Shape + Color Team Ring (orthogonal to element!):
+      //   ALLY (YOU): Continuous unbroken CHALK-WHITE ring (+ electric CRT Cyan when Active Turn!)
+      //   ENEMY (FOE): 6-segment notched AKIRA VERMILION (#FF2A2A) hazard ring
+      //   WILD: 6 corner-tick SOLAR AMBER (#FF9E1B) ring
+      float rw = 0.075 + 0.040 * uDistFactor;
+      float ringBand = smoothstep(0.75 - rw, 0.78 - rw, dHex) * (1.0 - smoothstep(0.86, 0.89, dHex));
+      float segPhase = fract((atan(vLocal.y, vLocal.x) + 3.14159265) / 1.04719755);
+
+      if (vFlags.z > 0.75) {
+        // ALLY (YOU): unbroken solid pure chalk-white (or blazing CRT Cyan on active turn)
+        vec3 allyCol = (vFlags.z > 1.5) ? vec3(0.00, 0.94, 1.00) : vec3(0.96, 0.95, 0.92);
+        color = mix(color, allyCol, ringBand);
+      } else if (vFlags.z < -0.5) {
+        // ENEMY (FOE): segmented/notched Akira Vermilion ring
+        float dash = step(0.16, segPhase) * step(segPhase, 0.84);
+        color = mix(color, vec3(1.00, 0.16, 0.14), ringBand * dash);
+      } else {
+        // WILD NESCIENT: corner-tick Solar Amber ring
+        float tick = step(0.32, segPhase) * step(segPhase, 0.68);
+        color = mix(color, vec3(1.00, 0.64, 0.12), ringBand * tick);
+      }
     }
 
     // Hover / Selected / Preview crisp signal frame (x: 1=hover, 2=selected/active, 3=pending confirm)
@@ -492,6 +511,7 @@ uniform vec3 uSunDir;
 uniform vec3 uSunCol;
 uniform vec3 uSkyCol;
 uniform vec3 uTileBounce;
+uniform float uTeamRel; // +2 active ally, +1 ally, -1 enemy, 0 wild
 
 out vec4 fragColor;
 
@@ -515,11 +535,31 @@ void main() {
     if (z == 2) {
       vec3 ic = mix(uTint * 1.25 + vec3(0.18), vec3(0.98, 0.99, 1.0), 0.54 + 0.14 * uDistFactor) * (1.28 + 0.38 * uDistFactor);
       fragColor = vec4(clamp(ic, 0.0, 1.0), 1.0);
+    } else if (vCol.g < 0.5) {
+      // FIXED HEX PEDESTAL encodes TEAM POLARITY unmistakably (orthogonal to element!):
+      //   ALLY (YOU) = crisp Gallery Chalk White pedestal (+ CRT Cyan glow when Active)
+      //   ENEMY (FOE) = matte obsidian pedestal with blazing Akira Vermilion rim
+      //   WILD = raw dark basalt with Solar Amber edge
+      if (uTeamRel > 0.5) {
+        vec3 chalk = (uTeamRel > 1.5) ? vec3(0.70, 0.97, 1.00) : vec3(0.86, 0.85, 0.82);
+        vec3 col = chalk * (0.45 + 0.65 * ndl * uSunCol + 0.25 * skyHemi * uSkyCol) + fresnel * vec3(0.35);
+        fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+      } else if (uTeamRel < -0.5) {
+        vec3 col = vec3(0.06, 0.025, 0.03) * (0.5 + 0.9 * ndl) + vec3(1.0, 0.16, 0.14) * (0.38 + 0.55 * fresnel);
+        fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+      } else {
+        vec3 col = vec3(0.07, 0.06, 0.05) * (0.5 + 0.9 * ndl) + vec3(1.0, 0.64, 0.12) * (0.28 + 0.45 * fresnel);
+        fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+      }
     } else {
       vec3 baseObs = vec3(0.052, 0.058, 0.078);
       vec3 direct = baseObs * (uSunCol * (1.15 * ndl) + uSkyCol * (0.42 * skyHemi + 0.28 * ndAnti));
       vec3 bounce = uTileBounce * (0.16 * groundBounce + 0.06 * (1.0 - skyHemi));
-      vec3 rim = uTint * fresnel * (0.42 + 0.36 * uDistFactor) + uSunCol * spec * 0.52;
+      vec3 teamRim = (uTeamRel > 1.5) ? vec3(0.0, 0.94, 1.0)
+                   : (uTeamRel > 0.5) ? vec3(0.95, 0.95, 0.92)
+                   : (uTeamRel < -0.5) ? vec3(1.0, 0.18, 0.14)
+                   : vec3(1.0, 0.65, 0.14);
+      vec3 rim = mix(uTint, teamRim, 0.52) * fresnel * (0.48 + 0.36 * uDistFactor) + uSunCol * spec * 0.52;
       fragColor = vec4(clamp(direct + bounce + rim, 0.0, 1.0), 1.0);
     }
     return;
@@ -588,8 +628,7 @@ void main() {
   if (uSkipPedestal > 0.5 && vFloat < 0.5) discard;
   int z = int(floor(vZone + 0.5));
   if (z == 1) discard;
-  vec3 rim = mix(uTint, vec3(0.96, 0.98, 1.0), 0.56);
-  fragColor = vec4(rim, 1.0);
+  fragColor = vec4(uTint, 1.0);
 }`;
 
 const VFX_VS = `#version 300 es
@@ -793,6 +832,7 @@ export class WebGLHexSurface implements BattleHexSurface {
   private readonly host: HTMLElement;
   private readonly canvas: HTMLCanvasElement;
   private readonly gl: WebGL2RenderingContext;
+  private readonly localPlayerId: number;
   private readonly baseAssetUrl: string;
 
   private readonly hexProg: WebGLProgram;
@@ -876,6 +916,7 @@ export class WebGLHexSurface implements BattleHexSurface {
 
   constructor(options: WebGLHexSurfaceOptions) {
     this.host = options.container;
+    this.localPlayerId = options.localPlayerId ?? 1;
     this.baseAssetUrl = (options.baseAssetUrl ?? "/monoliths").replace(/\/$/, "");
 
     this.canvas = document.createElement("canvas");
@@ -938,6 +979,7 @@ export class WebGLHexSurface implements BattleHexSurface {
       sunCol: gl.getUniformLocation(this.unitProg, "uSunCol"),
       skyCol: gl.getUniformLocation(this.unitProg, "uSkyCol"),
       tileBounce: gl.getUniformLocation(this.unitProg, "uTileBounce"),
+      teamRel: gl.getUniformLocation(this.unitProg, "uTeamRel"),
     };
     this.outlineLoc = {
       vp: gl.getUniformLocation(this.outlineProg, "uViewProj"),
@@ -1378,9 +1420,20 @@ export class WebGLHexSurface implements BattleHexSurface {
                : this.highlights.move.has(k) ? 1
                : this.highlights.sextant.has(k) ? 3 : 0;
 
+      let teamRel = 0;
+      if (u !== undefined) {
+        if (u.kind === "wildNescient") {
+          teamRel = 0.4;
+        } else if (u.owner === this.localPlayerId) {
+          teamRel = u.id === activeUnitId ? 2.0 : 1.0;
+        } else {
+          teamRel = -1.0;
+        }
+      }
+
       flags[i * 4 + 0] = isPending ? 3 : isSelected ? 2 : isHovered ? 1 : 0;
       flags[i * 4 + 1] = hl;
-      flags[i * 4 + 2] = u !== undefined ? (u.side === "defender" ? 1 : -1) : 0;
+      flags[i * 4 + 2] = teamRel;
       flags[i * 4 + 3] = u !== undefined ? elemIndex(u.primary) : 0;
     }
 
@@ -1604,7 +1657,9 @@ export class WebGLHexSurface implements BattleHexSurface {
     if (this.snapshot !== null) {
       const tSec = ts * 0.001;
       const rimScale = useRetro ? (retroShaderMode === 2 ? 0.95 : 1.15) : dpr;
-      const outlinePx = (0.35 + (2.0 - 0.35) * distFactor) * rimScale;
+      // Keep team silhouette rim crisp even at close zoom (min 1.1px) so friend vs foe reads instantly!
+      const outlinePx = (1.15 + (2.3 - 1.15) * distFactor) * rimScale;
+      const activeUnitId = this.snapshot.actionQueue[0] ?? null;
 
       const drawMesh = (
         mesh: LoadedMesh | undefined,
@@ -1615,8 +1670,15 @@ export class WebGLHexSurface implements BattleHexSurface {
         skipPedestal: boolean,
         useOutline: boolean,
         bounce: readonly [number, number, number],
+        teamRel: number,
       ): void => {
         if (mesh === undefined) return;
+        const rimColor: readonly [number, number, number] =
+          teamRel > 1.5 ? [0.00, 0.94, 1.00]
+          : teamRel > 0.5 ? [0.96, 0.96, 0.94]
+          : teamRel < -0.5 ? [1.00, 0.16, 0.14]
+          : [1.00, 0.64, 0.12];
+
         if (useOutline && outlinePx > 0.05) {
           gl.useProgram(this.outlineProg);
           gl.bindVertexArray(mesh.vao);
@@ -1630,7 +1692,7 @@ export class WebGLHexSurface implements BattleHexSurface {
           gl.uniform1f(this.outlineLoc["hoverY"]!, hoverVal);
           gl.uniform2f(this.outlineLoc["viewport"]!, rw, rh);
           gl.uniform1f(this.outlineLoc["outlinePx"]!, outlinePx);
-          gl.uniform3fv(this.outlineLoc["tint"]!, tint);
+          gl.uniform3fv(this.outlineLoc["tint"]!, rimColor);
           gl.uniform1f(this.outlineLoc["skipPedestal"]!, skipPedestal ? 1.0 : 0.0);
           gl.disable(gl.BLEND);
           gl.depthMask(true);
@@ -1657,6 +1719,7 @@ export class WebGLHexSurface implements BattleHexSurface {
         gl.uniform3fv(this.unitLoc["sunCol"]!, sun.sunCol);
         gl.uniform3fv(this.unitLoc["skyCol"]!, sun.skyCol);
         gl.uniform3fv(this.unitLoc["tileBounce"]!, bounce);
+        gl.uniform1f(this.unitLoc["teamRel"]!, teamRel);
 
         gl.disable(gl.BLEND);
         gl.depthMask(true);
@@ -1684,6 +1747,9 @@ export class WebGLHexSurface implements BattleHexSurface {
       for (const unit of this.snapshot.units) {
         const tint = ELEM_RGB[unit.primary];
         const targetFacing = dirFacingRad(unit.facing);
+        const teamRel = unit.kind === "wildNescient" ? 0.0
+                      : unit.owner === this.localPlayerId ? (unit.id === activeUnitId ? 2.0 : 1.0)
+                      : -1.0;
 
         if (unit.kind === "wildNescient" || unit.kind === "mounted") {
           const fpHexes = nescientFootprintHexes(unit.pos, unit.facing);
@@ -1699,7 +1765,7 @@ export class WebGLHexSurface implements BattleHexSurface {
             sumX += fx; sumZ += fz;
             const b = tile !== undefined ? tileBounceRGB(tile.comp) : [0.2, 0.24, 0.3] as const;
             avgBounce[0] += b[0] / count; avgBounce[1] += b[1] / count; avgBounce[2] += b[2] / count;
-            drawMesh(padMesh, fx, th, fz, tint, 0.0, 0.0, false, false, b);
+            drawMesh(padMesh, fx, th, fz, tint, 0.0, 0.0, false, false, b, teamRel);
           }
           const tx = sumX / count, tz = sumZ / count;
           let anim = this.unitAnims.get(unit.id);
@@ -1714,11 +1780,11 @@ export class WebGLHexSurface implements BattleHexSurface {
           }
           const nMesh = this.meshes.get(NESCIENT_MESH_BY_ELEM[unit.primary]);
           const hov = (0.5 + 0.5 * Math.sin(tSec * 1.7 + unit.id)) * 0.10;
-          drawMesh(nMesh, anim.wx, anim.wy, anim.wz, tint, anim.facingRad, hov, true, true, avgBounce);
+          drawMesh(nMesh, anim.wx, anim.wy, anim.wz, tint, anim.facingRad, hov, true, true, avgBounce, teamRel);
 
           if (unit.kind === "mounted" && nMesh !== undefined) {
             const rMesh = this.meshes.get(scientMeshId(unit.weapon, unit.id));
-            drawMesh(rMesh, anim.wx, anim.wy + nMesh.saddleY - 0.12 + hov, anim.wz, tint, anim.facingRad, hov * 0.35, true, true, tint);
+            drawMesh(rMesh, anim.wx, anim.wy + nMesh.saddleY - 0.12 + hov, anim.wz, tint, anim.facingRad, hov * 0.35, true, true, tint, teamRel);
           }
         } else {
           const tile = this.tileByKey.get(hexKey(unit.pos));
@@ -1737,7 +1803,7 @@ export class WebGLHexSurface implements BattleHexSurface {
           }
           const sMesh = this.meshes.get(scientMeshId(unit.weapon, unit.id));
           const hov = (0.5 + 0.5 * Math.sin(tSec * 2.0 + unit.id * 1.15)) * 0.08;
-          drawMesh(sMesh, anim.wx, anim.wy, anim.wz, tint, anim.facingRad, hov, false, true, bounce);
+          drawMesh(sMesh, anim.wx, anim.wy, anim.wz, tint, anim.facingRad, hov, false, true, bounce, teamRel);
         }
       }
     }
