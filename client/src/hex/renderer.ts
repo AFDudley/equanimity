@@ -257,11 +257,9 @@ void main() {
     color = color * (0.86 + 0.22 * clamp(uSunDir.y * 1.4, 0.0, 1.0)) + uSunCol * topSpec * 0.14;
     color *= uBoardDim;
 
-    // Tactical Lean-authoritative highlights: 1=move(cyan), 2=attack(vermilion), 3=sextant(amber)
-    if (vFlags.y > 0.5) {
-      vec3 hCol = (vFlags.y < 1.5) ? vec3(0.00, 0.90, 1.00)
-                : (vFlags.y < 2.5) ? vec3(1.00, 0.18, 0.22)
-                :                    vec3(1.00, 0.64, 0.12);
+    // Tactical Lean-authoritative Move & Sextant highlights (drawn before unit moat)
+    if (vFlags.y > 0.5 && (vFlags.y < 1.5 || vFlags.y > 2.5)) {
+      vec3 hCol = (vFlags.y < 1.5) ? vec3(0.00, 0.90, 1.00) : vec3(1.00, 0.64, 0.12);
       float lr = smoothstep(0.80, 0.91, dHex);
       color = mix(color, hCol, 0.14 + lr * 0.80);
     }
@@ -309,6 +307,14 @@ void main() {
         float tick = step(0.32, segPhase) * step(segPhase, 0.68);
         color = mix(color, vec3(1.00, 0.64, 0.12), ringBand * tick);
       }
+    }
+
+    // AUTHORITATIVE LEGAL ATTACK TARGET LOCK-ON (drawn ON TOP of moat/team ring so it is unmistakable!)
+    if (vFlags.y > 1.5 && vFlags.y < 2.5) {
+      float outerLock = smoothstep(0.86, 0.92, dHex);
+      float innerFill = 1.0 - smoothstep(0.65, 0.85, dHex);
+      vec3 lockGold = vec3(1.00, 0.82, 0.22);
+      color = mix(color, lockGold, outerLock * 0.98 + innerFill * 0.26);
     }
 
     // Hover / Selected / Preview crisp signal frame (x: 1=hover, 2=selected/active, 3=pending confirm)
@@ -1348,17 +1354,52 @@ export class WebGLHexSurface implements BattleHexSurface {
     const p0 = unproj(-1);
     const p1 = unproj(1);
     const dx = p1[0] - p0[0], dy = p1[1] - p0[1], dz = p1[2] - p0[2];
-    if (Math.abs(dy) < 1e-6) return null;
+    const dLen = Math.hypot(dx, dy, dz) || 1;
+    const rdx = dx / dLen, rdy = dy / dLen, rdz = dz / dLen;
 
-    // Exact elevated prism top-face ray test (takes closest hit along camera ray!)
+    // 1) Test 3D vertical bounding cylinders around every living unit FIRST so clicking an enemy's
+    //    floating body/head targets THAT enemy's hex instead of the tile behind it!
     let bestHex: HexDto | null = null;
     let bestT = Infinity;
+    if (this.snapshot !== null) {
+      for (const u of this.snapshot.units) {
+        const anim = this.unitAnims.get(u.id);
+        const [ux, uz] = anim !== undefined ? [anim.wx, anim.wz] : hexWorldXZ(u.pos);
+        const tile = this.tileByKey.get(hexKey(u.pos));
+        const baseY = anim !== undefined ? anim.wy : (tile !== undefined ? tileHeightFromComp(tile.comp) : 0.4);
+        const rad = (u.kind === "wildNescient" || u.kind === "mounted") ? 1.45 : 0.78;
+        const maxY = baseY + (u.kind === "mounted" ? 3.5 : 2.35);
+
+        const ox = p0[0] - ux;
+        const oz = p0[2] - uz;
+        const a = rdx * rdx + rdz * rdz;
+        if (a > 1e-8) {
+          const b = 2 * (ox * rdx + oz * rdz);
+          const c = ox * ox + oz * oz - rad * rad;
+          const disc = b * b - 4 * a * c;
+          if (disc >= 0) {
+            const tHit = (-b - Math.sqrt(disc)) / (2 * a);
+            if (tHit > 0 && tHit < bestT) {
+              const hitY = p0[1] + rdy * tHit;
+              if (hitY >= baseY && hitY <= maxY) {
+                bestT = tHit;
+                bestHex = u.pos;
+              }
+            }
+          }
+        }
+      }
+    }
+
+    if (Math.abs(rdy) < 1e-6) return bestHex;
+
+    // 2) Exact elevated prism top-face ray test (normalized ray t matches cylinder t!)
     for (const tile of this.tileList) {
       const h = tileHeightFromComp(tile.comp);
-      const t = (h - p0[1]) / dy;
+      const t = (h - p0[1]) / rdy;
       if (t <= 0 || t >= bestT) continue;
-      const hx = p0[0] + dx * t;
-      const hz = p0[2] + dz * t;
+      const hx = p0[0] + rdx * t;
+      const hz = p0[2] + rdz * t;
       const [cx, cz] = hexWorldXZ(tile.pos);
       const lx = Math.abs(hx - cx);
       const lz = Math.abs(hz - cz);
@@ -1370,10 +1411,10 @@ export class WebGLHexSurface implements BattleHexSurface {
     }
     if (bestHex !== null) return bestHex;
 
-    // Fallback to mid-board plane
-    const tf = (0.5 - p0[1]) / dy;
+    // 3) Fallback to mid-board plane
+    const tf = (0.5 - p0[1]) / rdy;
     if (tf <= 0) return null;
-    return pixelToHex(p0[0] + dx * tf, p0[2] + dz * tf, 1.0);
+    return pixelToHex(p0[0] + rdx * tf, p0[2] + rdz * tf, 1.0);
   }
 
   private initEmptyBoard(): void {
@@ -1809,7 +1850,8 @@ export class WebGLHexSurface implements BattleHexSurface {
       }
     }
 
-    // Pass 3: Additive 3D Geometric Combat VFX (Arcs, Beams, Slashes, Pulse Rings)
+    // Pass 3: Live 3D Target-Lock Reticles + Preview Vector + Additive Combat VFX
+    this.renderTargetReticles(ts, vp);
     this.renderVfx(ts, vp);
 
     // Optional Retro Resolve Pass (HD is default — zero overhead when off)
@@ -1828,6 +1870,72 @@ export class WebGLHexSurface implements BattleHexSurface {
       gl.uniform1i(this.retroLoc["mode"]!, retroShaderMode);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     }
+  }
+
+  private renderTargetReticles(nowMs: number, vp: Float32Array): void {
+    const hasTargets = this.highlights.attack.size > 0;
+    const hasPreviewTarget =
+      this.pendingPreview !== null &&
+      (this.pendingPreview.action.tag === "targetSingle" || this.pendingPreview.action.tag === "targetBow");
+    if (!hasTargets && !hasPreviewTarget) return;
+
+    const gl = this.gl;
+    gl.useProgram(this.vfxProg);
+    gl.bindVertexArray(this.vfxVao);
+    gl.uniformMatrix4fv(this.vfxLoc["vp"]!, false, vp);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+    gl.depthMask(false);
+
+    const pulse = 0.65 + 0.35 * Math.sin(nowMs * 0.008);
+    // Draw blazing floating gold lock-on halo around every targetable enemy!
+    for (const h of this.highlights.attack.values()) {
+      const [wx, wz] = hexWorldXZ(h);
+      const t = this.tileByKey.get(hexKey(h));
+      const y = (t !== undefined ? tileHeightFromComp(t.comp) : 0.6) + 1.15;
+      const r = 1.02 + 0.12 * pulse;
+      const segs = 24;
+      const arr = new Float32Array((segs + 1) * 3);
+      for (let s = 0; s <= segs; s++) {
+        const a = (s / segs) * Math.PI * 2;
+        arr[s * 3 + 0] = wx + Math.cos(a) * r;
+        arr[s * 3 + 1] = y;
+        arr[s * 3 + 2] = wz + Math.sin(a) * r;
+      }
+      gl.uniform4f(this.vfxLoc["color"]!, 1.0, 0.82, 0.20, 0.72 * pulse);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.vfxBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, arr, gl.DYNAMIC_DRAW);
+      gl.drawArrays(gl.LINE_STRIP, 0, segs + 1);
+    }
+
+    // Draw live 3D aiming arc from active unit to previewed attack target!
+    if (hasPreviewTarget && this.snapshot !== null && this.pendingPreview !== null) {
+      const activeId = getActiveUnitId(this.snapshot);
+      const actor = activeId !== null ? this.unitById.get(activeId) : undefined;
+      if (actor !== undefined) {
+        const [ox, oz] = hexWorldXZ(actor.pos);
+        const ot = this.tileByKey.get(hexKey(actor.pos));
+        const oy = (ot !== undefined ? tileHeightFromComp(ot.comp) : 0.6) + 1.45;
+        const [dx, dz] = hexWorldXZ(this.pendingPreview.hex);
+        const dt = this.tileByKey.get(hexKey(this.pendingPreview.hex));
+        const dy = (dt !== undefined ? tileHeightFromComp(dt.comp) : 0.6) + 1.15;
+        const steps = 18;
+        const arr = new Float32Array((steps + 1) * 3);
+        for (let i = 0; i <= steps; i++) {
+          const u = i / steps;
+          arr[i * 3 + 0] = ox + (dx - ox) * u;
+          arr[i * 3 + 1] = oy + (dy - oy) * u + Math.sin(u * Math.PI) * 1.8;
+          arr[i * 3 + 2] = oz + (dz - oz) * u;
+        }
+        gl.uniform4f(this.vfxLoc["color"]!, 0.22, 1.0, 0.56, 0.95);
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.vfxBuf);
+        gl.bufferData(gl.ARRAY_BUFFER, arr, gl.DYNAMIC_DRAW);
+        gl.drawArrays(gl.LINE_STRIP, 0, steps + 1);
+      }
+    }
+
+    gl.depthMask(true);
+    gl.disable(gl.BLEND);
   }
 
   private renderVfx(nowMs: number, vp: Float32Array): void {

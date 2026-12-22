@@ -848,6 +848,7 @@ export class DomBattleHud implements BattleHudSurface {
   private readonly fieldSwatchEl: HTMLSpanElement;
   private readonly fieldLabelEl: HTMLSpanElement;
   private readonly phasePillEl: HTMLSpanElement;
+  private readonly rangePillEl: HTMLSpanElement;
   private readonly passStreakEl: HTMLSpanElement;
   private readonly stallTurnsEl: HTMLSpanElement;
   private readonly queueListEl: HTMLDivElement;
@@ -993,6 +994,10 @@ export class DomBattleHud implements BattleHudSurface {
     this.phasePillEl.className = "eq-hud-pill eq-hud-phase-pill";
     this.phasePillEl.textContent = "Action —";
 
+    this.rangePillEl = document.createElement("span");
+    this.rangePillEl.className = "eq-hud-pill eq-hud-mono";
+    this.rangePillEl.textContent = "TARGETS: —";
+
     this.passStreakEl = document.createElement("span");
     this.passStreakEl.className = "eq-hud-pill eq-hud-stall-pill eq-hud-mono";
     this.passStreakEl.textContent = "Pass streak 0/8";
@@ -1005,6 +1010,7 @@ export class DomBattleHud implements BattleHudSurface {
     statusRow.appendChild(this.seqPillEl);
     statusRow.appendChild(this.fieldPillEl);
     statusRow.appendChild(this.phasePillEl);
+    statusRow.appendChild(this.rangePillEl);
     statusRow.appendChild(this.passStreakEl);
     statusRow.appendChild(this.stallTurnsEl);
 
@@ -1217,6 +1223,15 @@ export class DomBattleHud implements BattleHudSurface {
       this.phasePillEl.textContent = phase.stepLabel;
       this.phasePillEl.dataset["second"] = phase.isSecondAction ? "true" : "false";
       this.phasePillEl.title = phase.detail;
+
+      const actUnit = findUnitById(snapshot, getActiveUnitId(snapshot));
+      const rng = actUnit === null ? "" : (actUnit.weapon === "sword" || actUnit.weapon === "glove" ? "RNG 1" : "RNG 5–8");
+      const nTgt = snapshot.legalTargets.length;
+      this.rangePillEl.textContent = nTgt > 0
+        ? `ATTACK READY (${nTgt} GOLD LOCK-ON · ${rng})`
+        : `NO TARGETS IN RANGE (${rng})`;
+      this.rangePillEl.style.borderColor = nTgt > 0 ? "#FF9E1B" : "";
+      this.rangePillEl.style.color = nTgt > 0 ? "#FF9E1B" : "#8E939E";
 
       const antiStall = formatAntiStall(snapshot.passStreak, snapshot.stallTurns);
       this.passStreakEl.textContent = antiStall.passStreakText;
