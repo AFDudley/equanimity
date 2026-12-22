@@ -183,6 +183,13 @@ function boot(): void {
     }
   });
 
+  hud.onNewMatch(() => {
+    const nextId = Math.floor(Date.now() / 1000) % 900000 + 100;
+    const url = new URL(window.location.href);
+    url.searchParams.set("matchId", String(nextId));
+    window.location.href = url.toString();
+  });
+
   hud.onSelectUnit((unitId) => {
     selectedUnitId = unitId;
     refreshHighlights();

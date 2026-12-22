@@ -873,6 +873,8 @@ export class DomBattleHud implements BattleHudSurface {
   private readonly toastDismissBtn: HTMLButtonElement;
 
   private readonly outcomeBannerEl: HTMLDivElement;
+  private readonly outcomeLabelEl: HTMLSpanElement;
+  private readonly newMatchListeners = new Set<() => void>();
 
   private readonly inspector: UnitInspectorPanel;
 
@@ -1110,11 +1112,29 @@ export class DomBattleHud implements BattleHudSurface {
     this.toastEl.appendChild(this.toastDismissBtn);
     topRegion.appendChild(this.toastEl);
 
-    // Battle outcome banner
+    // Battle outcome banner (with direct 1-click NEW MATCH button!)
     this.outcomeBannerEl = document.createElement("div");
     this.outcomeBannerEl.className = "eq-hud-outcome-banner";
     this.outcomeBannerEl.setAttribute("role", "status");
+    this.outcomeBannerEl.style.display = "flex";
+    this.outcomeBannerEl.style.alignItems = "center";
+    this.outcomeBannerEl.style.gap = "14px";
     this.outcomeBannerEl.hidden = true;
+
+    this.outcomeLabelEl = document.createElement("span");
+    this.outcomeBannerEl.appendChild(this.outcomeLabelEl);
+
+    const outcomeNewBtn = document.createElement("button");
+    outcomeNewBtn.type = "button";
+    outcomeNewBtn.className = "eq-hud-btn eq-hud-btn-confirm";
+    outcomeNewBtn.style.minHeight = "30px";
+    outcomeNewBtn.style.minWidth = "116px";
+    outcomeNewBtn.style.padding = "4px 12px";
+    outcomeNewBtn.textContent = "New Match";
+    outcomeNewBtn.addEventListener("click", () => {
+      for (const l of this.newMatchListeners) l();
+    });
+    this.outcomeBannerEl.appendChild(outcomeNewBtn);
     topRegion.appendChild(this.outcomeBannerEl);
 
     this.root.appendChild(topRegion);
@@ -1264,7 +1284,7 @@ export class DomBattleHud implements BattleHudSurface {
       const outcome = formatOutcomeBanner(snapshot.outcome);
       if (outcome.isTerminal) {
         this.outcomeBannerEl.hidden = false;
-        this.outcomeBannerEl.textContent = outcome.label;
+        this.outcomeLabelEl.textContent = outcome.label;
         this.outcomeBannerEl.dataset["tone"] = outcome.tone;
       } else {
         this.outcomeBannerEl.hidden = true;
@@ -1418,8 +1438,27 @@ export class DomBattleHud implements BattleHudSurface {
       modeStrip.appendChild(b);
     }
 
+    const newMatchBtn = document.createElement("button");
+    newMatchBtn.type = "button";
+    newMatchBtn.className = "eq-hud-view-btn";
+    newMatchBtn.style.marginLeft = "4px";
+    newMatchBtn.style.border = "1px solid var(--eq-border-strong)";
+    newMatchBtn.style.color = "var(--eq-text)";
+    newMatchBtn.textContent = "+ New Match";
+    newMatchBtn.addEventListener("click", () => {
+      for (const l of this.newMatchListeners) l();
+    });
+
     this.statusRowEl.appendChild(camStrip);
     this.statusRowEl.appendChild(modeStrip);
+    this.statusRowEl.appendChild(newMatchBtn);
+  }
+
+  onNewMatch(listener: () => void): () => void {
+    this.newMatchListeners.add(listener);
+    return () => {
+      this.newMatchListeners.delete(listener);
+    };
   }
 
   onSelectUnit(listener: (unitId: number) => void): () => void {
