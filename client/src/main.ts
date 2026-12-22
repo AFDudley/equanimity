@@ -394,6 +394,49 @@ function boot(): void {
     window.location.href = url.toString();
   });
 
+  hud.onQuickTarget((targetUnitId) => {
+    juice.unlockAudio();
+    const snap = presentedState.snapshot;
+    if (snap === null) return;
+    const activeId = getActiveUnitId(snap);
+    const actor = activeId !== null ? snap.units.find((u) => u.id === activeId) : undefined;
+    const tgt = snap.units.find((u) => u.id === targetUnitId);
+    if (actor === undefined || tgt === undefined) return;
+    let action: PlyAction = { tag: "targetSingle", target: tgt.pos };
+    if (actor.weapon === "bow") {
+      const dx = tgt.pos.x - actor.pos.x;
+      const dy = tgt.pos.y - actor.pos.y;
+      const dz = tgt.pos.z - actor.pos.z;
+      const dir =
+        dz < 0 && dx >= 0 && dy > 0 ? "north"
+        : dx > 0 && dy <= 0 && dz < 0 ? "northeast"
+        : dy < 0 && dx > 0 && dz >= 0 ? "southeast"
+        : dz > 0 && dx <= 0 && dy < 0 ? "south"
+        : dx < 0 && dy >= 0 && dz > 0 ? "southwest"
+        : "northwest";
+      action = { tag: "targetBow", dir, targets: [tgt.pos] };
+    }
+    // If already previewing this exact target, 2nd click fires immediately; 1st click previews with green 3D arc!
+    const samePreview =
+      pendingAction !== null &&
+      ((pendingAction.tag === "targetSingle" &&
+        pendingAction.target.x === tgt.pos.x &&
+        pendingAction.target.y === tgt.pos.y &&
+        pendingAction.target.z === tgt.pos.z) ||
+        (pendingAction.tag === "targetBow" &&
+          pendingAction.targets[0]?.x === tgt.pos.x &&
+          pendingAction.targets[0]?.y === tgt.pos.y &&
+          pendingAction.targets[0]?.z === tgt.pos.z));
+    if (samePreview) {
+      submitPlyAction(action);
+    } else {
+      pendingAction = action;
+      hexSurface.previewActionOnHex(tgt.pos, action);
+      refreshHighlights();
+      refreshHud();
+    }
+  });
+
   hud.onSelectUnit((unitId) => {
     selectedUnitId = unitId;
     refreshHighlights();

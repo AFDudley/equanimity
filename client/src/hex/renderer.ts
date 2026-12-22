@@ -1384,6 +1384,11 @@ export class WebGLHexSurface implements BattleHexSurface {
     this.canvas.remove();
   }
 
+  previewActionOnHex(hex: HexDto, action: PlyAction): void {
+    this.pendingPreview = { hexKey: hexKey(hex), hex, action };
+    this.instanceDirty = true;
+  }
+
   private emit(ev: HexInteractionEvent): void {
     for (const listener of this.listeners) listener(ev);
   }
@@ -1483,16 +1488,20 @@ export class WebGLHexSurface implements BattleHexSurface {
 
     // 1) Test 3D vertical bounding cylinders around every living unit FIRST so clicking an enemy's
     //    floating body/head targets THAT enemy's hex instead of the tile behind it!
+    //    Track legalTargets separately so a non-target foreground monolith NEVER blocks clicking a target behind it!
     let bestHex: HexDto | null = null;
     let bestT = Infinity;
+    let bestTargetHex: HexDto | null = null;
+    let bestTargetT = Infinity;
+
     if (this.snapshot !== null) {
       for (const u of this.snapshot.units) {
         const anim = this.unitAnims.get(u.id);
         const [ux, uz] = anim !== undefined ? [anim.wx, anim.wz] : hexWorldXZ(u.pos);
         const tile = this.tileByKey.get(hexKey(u.pos));
         const baseY = anim !== undefined ? anim.wy : (tile !== undefined ? tileHeightFromComp(tile.comp) : 0.4);
-        const rad = (u.kind === "wildNescient" || u.kind === "mounted") ? 1.45 : 0.78;
-        const maxY = baseY + (u.kind === "mounted" ? 3.5 : 2.35);
+        const rad = (u.kind === "wildNescient" || u.kind === "mounted") ? 1.40 : 0.66;
+        const maxY = baseY + (u.kind === "mounted" ? 3.4 : 2.15);
 
         const ox = p0[0] - ux;
         const oz = p0[2] - uz;
@@ -1503,11 +1512,18 @@ export class WebGLHexSurface implements BattleHexSurface {
           const disc = b * b - 4 * a * c;
           if (disc >= 0) {
             const tHit = (-b - Math.sqrt(disc)) / (2 * a);
-            if (tHit > 0 && tHit < bestT) {
+            if (tHit > 0) {
               const hitY = p0[1] + rdy * tHit;
               if (hitY >= baseY && hitY <= maxY) {
-                bestT = tHit;
-                bestHex = u.pos;
+                const isLegalTgt = this.highlights.attack.has(hexKey(u.pos));
+                if (isLegalTgt && tHit < bestTargetT) {
+                  bestTargetT = tHit;
+                  bestTargetHex = u.pos;
+                }
+                if (tHit < bestT) {
+                  bestT = tHit;
+                  bestHex = u.pos;
+                }
               }
             }
           }
@@ -1515,13 +1531,13 @@ export class WebGLHexSurface implements BattleHexSurface {
       }
     }
 
-    if (Math.abs(rdy) < 1e-6) return bestHex;
+    if (Math.abs(rdy) < 1e-6) return bestTargetHex ?? bestHex;
 
     // 2) Exact elevated prism top-face ray test (normalized ray t matches cylinder t!)
     for (const tile of this.tileList) {
       const h = tileHeightFromComp(tile.comp);
       const t = (h - p0[1]) / rdy;
-      if (t <= 0 || t >= bestT) continue;
+      if (t <= 0) continue;
       const hx = p0[0] + rdx * t;
       const hz = p0[2] + rdz * t;
       const [cx, cz] = hexWorldXZ(tile.pos);
@@ -1529,10 +1545,17 @@ export class WebGLHexSurface implements BattleHexSurface {
       const lz = Math.abs(hz - cz);
       const dHex = Math.max(lx, 0.5 * lx + 0.8660254 * lz) / 0.8660254;
       if (dHex <= 0.98) {
-        bestT = t;
-        bestHex = tile.pos;
+        if (this.highlights.attack.has(hexKey(tile.pos)) && t < bestTargetT) {
+          bestTargetT = t;
+          bestTargetHex = tile.pos;
+        }
+        if (t < bestT) {
+          bestT = t;
+          bestHex = tile.pos;
+        }
       }
     }
+    if (bestTargetHex !== null) return bestTargetHex;
     if (bestHex !== null) return bestHex;
 
     // 3) Fallback to mid-board plane

@@ -878,6 +878,16 @@ const HUD_CSS = `
   color: var(--eq-void);
 }
 
+.eq-hud-btn-attack-quick {
+  background: #FF9E1B;
+  color: #050507;
+  font-weight: 800;
+}
+.eq-hud-btn-attack-quick:hover:not(:disabled) {
+  background: #FFF2A6;
+  color: #050507;
+}
+
 .eq-hud-btn-pass-prompt {
   background: var(--eq-accent-warn);
   color: var(--eq-void);
@@ -1029,6 +1039,7 @@ export class DomBattleHud implements BattleHudSurface {
 
   private readonly inspector: UnitInspectorPanel;
 
+  private readonly quickTargetsWrap: HTMLDivElement;
   private readonly confirmBtn: HTMLButtonElement;
   private readonly passBtn: HTMLButtonElement;
   private readonly retreatBtn: HTMLButtonElement;
@@ -1036,6 +1047,7 @@ export class DomBattleHud implements BattleHudSurface {
 
   private readonly actionListeners = new Set<(action: PlyAction) => void>();
   private readonly selectUnitListeners = new Set<(unitId: number) => void>();
+  private readonly quickTargetListeners = new Set<(targetUnitId: number) => void>();
 
   private localPlayerId = 1;
   private localTurnActive = true;
@@ -1342,6 +1354,10 @@ export class DomBattleHud implements BattleHudSurface {
     actionBar.className = "eq-hud-actionbar";
     actionBar.setAttribute("aria-label", "Battle actions");
 
+    this.quickTargetsWrap = document.createElement("div");
+    this.quickTargetsWrap.style.display = "contents";
+    actionBar.appendChild(this.quickTargetsWrap);
+
     this.confirmBtn = document.createElement("button");
     this.confirmBtn.type = "button";
     this.confirmBtn.className = "eq-hud-btn eq-hud-btn-confirm";
@@ -1514,6 +1530,26 @@ export class DomBattleHud implements BattleHudSurface {
     this.passBtn.textContent = mustPassNow ? "Pass (End Turn)" : "Pass";
     this.retreatBtn.disabled = !this.canSubmit;
     this.surrenderBtn.disabled = !this.canSubmit;
+
+    // Render 1-click ATTACK quick-target buttons whenever enemies are in legalTargets (zero 3D occlusion!)
+    const qtFrag = document.createDocumentFragment();
+    if (this.canSubmit && snapshot !== null && snapshot.legalTargets.length > 0) {
+      for (const tHex of snapshot.legalTargets) {
+        const tgt = snapshot.units.find(
+          (u) => u.pos.x === tHex.x && u.pos.y === tHex.y && u.pos.z === tHex.z,
+        );
+        if (tgt === undefined) continue;
+        const qb = document.createElement("button");
+        qb.type = "button";
+        qb.className = "eq-hud-btn eq-hud-btn-attack-quick";
+        qb.textContent = `⊕ Attack #${tgt.id} ${tgt.weapon.toUpperCase()}`;
+        qb.addEventListener("click", () => {
+          for (const l of this.quickTargetListeners) l(tgt.id);
+        });
+        qtFrag.appendChild(qb);
+      }
+    }
+    this.quickTargetsWrap.replaceChildren(qtFrag);
   }
 
   private renderQueueAndInspector(state: NetStoreState, selectedUnitId: number | null): void {
@@ -1753,6 +1789,13 @@ export class DomBattleHud implements BattleHudSurface {
     this.newMatchListeners.add(listener);
     return () => {
       this.newMatchListeners.delete(listener);
+    };
+  }
+
+  onQuickTarget(listener: (targetUnitId: number) => void): () => void {
+    this.quickTargetListeners.add(listener);
+    return () => {
+      this.quickTargetListeners.delete(listener);
     };
   }
 
