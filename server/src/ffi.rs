@@ -4,6 +4,16 @@ use crate::generated::equanimity_wire::{
 };
 use crate::traits::LeanKernelBridge;
 
+#[link(name = "equanimity")]
+extern "C" {
+    fn equanimity_step_world(
+        in_ptr: *const u8,
+        in_len: usize,
+        out_ptr: *mut *mut u8,
+        out_len: *mut usize,
+    ) -> i32;
+}
+
 type RawFfiFn = unsafe extern "C" fn(
     in_ptr: *const u8,
     in_len: usize,
@@ -113,5 +123,23 @@ impl LeanKernelBridge for LeanFfiBridge {
             equanimity_replay_battle,
             commands_cbor,
         )
+    }
+
+    fn step_world_json(
+        &self,
+        actor_player_id: u64,
+        command_json: &str,
+    ) -> Result<String, WireRefusal> {
+        let envelope = serde_json::json!({
+            "actorPlayerId": actor_player_id,
+            "cmd": command_json,
+        });
+        let input = serde_json::to_vec(&envelope).map_err(|e| WireRefusal::InvalidCommand {
+            reason: format!("failed to encode world FFI envelope: {e}"),
+        })?;
+        let bytes = call_ffi("equanimity_step_world", equanimity_step_world, &input)?;
+        String::from_utf8(bytes).map_err(|e| WireRefusal::InvalidCommand {
+            reason: format!("equanimity_step_world returned invalid UTF-8: {e}"),
+        })
     }
 }

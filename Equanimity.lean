@@ -6,6 +6,7 @@ import Equanimity.Cbor
 import Equanimity.Wire.Schema
 import Equanimity.Wire.Codec
 import Equanimity.Wire.Dispatch
+import Equanimity.Wire.WorldDispatch
 import Equanimity.Clock
 import Equanimity.Cli
 import Equanimity.Units

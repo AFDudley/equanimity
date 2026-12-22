@@ -1,11 +1,14 @@
-use crate::auth::{AuthContext, AuthRegistry, RateLimiter, TokenQuery};
+use crate::auth::{
+    extract_rp_id_from_headers, AuthContext, AuthRegistry, LoginOptionsRequest, LoginVerifyRequest,
+    PasskeyManager, RateLimiter, RegisterOptionsRequest, RegisterVerifyRequest, TokenQuery,
+};
 use crate::generated::equanimity_wire::{
     BattleCommand, BattleSnapshotView, ServerEnvelope, PROTOCOL_VERSION, SCHEMA_HASH,
 };
 use crate::traits::BattleActorHandle;
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State, WebSocketUpgrade};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -17,6 +20,7 @@ use std::sync::Arc;
 pub struct AppState<A: BattleActorHandle> {
     pub actor: A,
     pub auth: Arc<AuthRegistry>,
+    pub passkeys: Arc<PasskeyManager>,
     pub rate_limiter: Arc<RateLimiter>,
 }
 
@@ -25,6 +29,7 @@ impl<A: BattleActorHandle> Clone for AppState<A> {
         Self {
             actor: self.actor.clone(),
             auth: Arc::clone(&self.auth),
+            passkeys: Arc::clone(&self.passkeys),
             rate_limiter: Arc::clone(&self.rate_limiter),
         }
     }
@@ -101,6 +106,25 @@ pub fn build_router<A: BattleActorHandle>(state: AppState<A>) -> Router {
             get(snapshot_handler::<A>),
         )
         .route("/ws/matches/{match_id}", get(ws_handler::<A>))
+        .route("/api/world/state", get(world_state_handler::<A>))
+        .route("/api/world/command", post(world_command_handler::<A>))
+        .route(
+            "/api/auth/register/options",
+            post(auth_register_options_handler::<A>),
+        )
+        .route(
+            "/api/auth/register/verify",
+            post(auth_register_verify_handler::<A>),
+        )
+        .route(
+            "/api/auth/login/options",
+            post(auth_login_options_handler::<A>),
+        )
+        .route(
+            "/api/auth/login/verify",
+            post(auth_login_verify_handler::<A>),
+        )
+        .route("/api/auth/me", get(auth_me_handler::<A>))
         .with_state(state)
 }
 
@@ -119,8 +143,6 @@ async fn command_handler<A: BattleActorHandle>(
     Query(query): Query<TokenQuery>,
     body: Bytes,
 ) -> Result<Json<ServerEnvelope>, Response> {
-    // Authenticate and rate-limit before spending CPU decoding JSON so unauthenticated
-    // callers always receive 401 and bursting callers receive 429.
     let auth_ctx = state
         .auth
         .authenticate_request(&headers, query.token.as_deref())
@@ -183,6 +205,174 @@ async fn ws_handler<A: BattleActorHandle>(
     Ok(ws
         .on_upgrade(move |socket| crate::ws::handle_ws(socket, match_id, auth_ctx, state))
         .into_response())
+}
+
+// ============================================================================
+// Authoritative Lean World Endpoints
+// ============================================================================
+
+async fn world_state_handler<A: BattleActorHandle>(
+    State(state): State<AppState<A>>,
+    headers: HeaderMap,
+    Query(query): Query<TokenQuery>,
+) -> Result<Json<serde_json::Value>, Response> {
+    let auth_ctx = state
+        .auth
+        .authenticate_request(&headers, query.token.as_deref())
+        .map_err(IntoResponse::into_response)?;
+
+    match state.actor.query_world_state(auth_ctx.player_id).await {
+        Ok(val) => Ok(Json(val)),
+        Err(msg) => Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": msg })),
+        )
+            .into_response()),
+    }
+}
+
+async fn world_command_handler<A: BattleActorHandle>(
+    State(state): State<AppState<A>>,
+    headers: HeaderMap,
+    Query(query): Query<TokenQuery>,
+    body: Bytes,
+) -> Result<Response, Response> {
+    let auth_ctx = state
+        .auth
+        .authenticate_request(&headers, query.token.as_deref())
+        .map_err(IntoResponse::into_response)?;
+    state
+        .rate_limiter
+        .check(auth_ctx.player_id)
+        .map_err(IntoResponse::into_response)?;
+
+    let body_str = std::str::from_utf8(&body).map_err(|err| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": format!("invalid UTF-8: {err}") })),
+        )
+            .into_response()
+    })?;
+    let _: serde_json::Value = serde_json::from_str(body_str).map_err(|err| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": format!("invalid world command JSON: {err}") })),
+        )
+            .into_response()
+    })?;
+
+    match state
+        .actor
+        .submit_world_command(auth_ctx.player_id, body_str.to_owned())
+        .await
+    {
+        Ok(resp) => {
+            if resp.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+                Ok((StatusCode::OK, Json(resp)).into_response())
+            } else {
+                Ok((StatusCode::BAD_REQUEST, Json(resp)).into_response())
+            }
+        }
+        Err(msg) => Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": msg })),
+        )
+            .into_response()),
+    }
+}
+
+// ============================================================================
+// WebAuthn Passkey Public-Key Auth Endpoints
+// ============================================================================
+
+async fn auth_register_options_handler<A: BattleActorHandle>(
+    State(state): State<AppState<A>>,
+    headers: HeaderMap,
+    Json(req): Json<RegisterOptionsRequest>,
+) -> Result<Json<crate::auth::RegisterOptionsResponse>, Response> {
+    let rp_id = extract_rp_id_from_headers(&headers);
+    state
+        .passkeys
+        .begin_register(&req.username, &rp_id)
+        .map(Json)
+        .map_err(IntoResponse::into_response)
+}
+
+async fn auth_register_verify_handler<A: BattleActorHandle>(
+    State(state): State<AppState<A>>,
+    headers: HeaderMap,
+    Json(req): Json<RegisterVerifyRequest>,
+) -> Result<Json<crate::auth::PasskeySessionResponse>, Response> {
+    let expected_origin = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok());
+    let session = state
+        .passkeys
+        .finish_register(&req, expected_origin, &state.auth)
+        .map_err(IntoResponse::into_response)?;
+
+    // Provision a starter stronghold in Lean's authoritative world for the newly registered player.
+    let _ = state
+        .actor
+        .submit_world_command(
+            session.player_id,
+            r#"{"tag":"claimStarterStronghold"}"#.to_owned(),
+        )
+        .await;
+
+    Ok(Json(session))
+}
+
+async fn auth_login_options_handler<A: BattleActorHandle>(
+    State(state): State<AppState<A>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<crate::auth::LoginOptionsResponse>, Response> {
+    let req: LoginOptionsRequest = if body.is_empty() {
+        LoginOptionsRequest::default()
+    } else {
+        serde_json::from_slice(&body).map_err(|err| {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "ok": false, "error": format!("invalid JSON: {err}") })),
+            )
+                .into_response()
+        })?
+    };
+    let rp_id = extract_rp_id_from_headers(&headers);
+    state
+        .passkeys
+        .begin_login(req.username.as_deref(), &rp_id)
+        .map(Json)
+        .map_err(IntoResponse::into_response)
+}
+
+async fn auth_login_verify_handler<A: BattleActorHandle>(
+    State(state): State<AppState<A>>,
+    headers: HeaderMap,
+    Json(req): Json<LoginVerifyRequest>,
+) -> Result<Json<crate::auth::PasskeySessionResponse>, Response> {
+    let expected_origin = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok());
+    state
+        .passkeys
+        .finish_login(&req, expected_origin, &state.auth)
+        .map(Json)
+        .map_err(IntoResponse::into_response)
+}
+
+async fn auth_me_handler<A: BattleActorHandle>(
+    State(state): State<AppState<A>>,
+    headers: HeaderMap,
+    Query(query): Query<TokenQuery>,
+) -> Result<Json<serde_json::Value>, Response> {
+    let profile = state
+        .auth
+        .authenticate_request_profile(&headers, query.token.as_deref())
+        .map_err(IntoResponse::into_response)?;
+
+    Ok(Json(json!({
+        "playerId": profile.ctx.player_id,
+        "username": profile.username,
+        "kind": profile.ctx.kind.as_wire_str(),
+    })))
 }
 
 #[cfg(test)]
@@ -309,6 +499,31 @@ mod tests {
         fn subscribe(&self) -> broadcast::Receiver<ServerEnvelope> {
             self.tx.subscribe()
         }
+
+        async fn query_world_state(
+            &self,
+            actor_player_id: u64,
+        ) -> Result<serde_json::Value, String> {
+            Ok(json!({
+                "ok": true,
+                "state": {
+                    "world": { "playerId": actor_player_id, "gameDay": 0, "fields": [] }
+                }
+            }))
+        }
+
+        async fn submit_world_command(
+            &self,
+            actor_player_id: u64,
+            _command_json: String,
+        ) -> Result<serde_json::Value, String> {
+            Ok(json!({
+                "ok": true,
+                "state": {
+                    "world": { "playerId": actor_player_id, "gameDay": 1, "fields": [] }
+                }
+            }))
+        }
     }
 
     async fn spawn_server(
@@ -321,6 +536,7 @@ mod tests {
         let state = AppState {
             actor: MockActor::new(),
             auth: Arc::new(auth),
+            passkeys: Arc::new(PasskeyManager::in_memory()),
             rate_limiter: Arc::new(RateLimiter::new(rate_limit_per_sec)),
         };
 
@@ -396,12 +612,16 @@ mod tests {
         )
         .await;
         let (ws_status, _) = send_http(addr, "GET", "/ws/matches/1", None, "").await;
+        let (world_status, _) = send_http(addr, "GET", "/api/world/state", None, "").await;
+        let (me_status, _) = send_http(addr, "GET", "/api/auth/me", None, "").await;
         handle.abort();
 
         assert_eq!(cmd_status, 401);
         assert_eq!(snap_status, 401);
         assert_eq!(bad_tok_status, 401);
         assert_eq!(ws_status, 401);
+        assert_eq!(world_status, 401);
+        assert_eq!(me_status, 401);
     }
 
     #[tokio::test]
@@ -505,5 +725,23 @@ mod tests {
         let snap: BattleSnapshotView = serde_json::from_str(&snap_body).expect("snapshot json");
         assert_eq!(snap.match_id, 42);
         assert_eq!(snap.seq, 1);
+    }
+
+    #[tokio::test]
+    async fn auth_me_returns_authenticated_profile() {
+        let (addr, handle) = spawn_server(10).await;
+        let (status, body) = send_http(
+            addr,
+            "GET",
+            "/api/auth/me",
+            Some("Bearer human-token"),
+            "",
+        )
+        .await;
+        handle.abort();
+        assert_eq!(status, 200);
+        let v: serde_json::Value = serde_json::from_str(&body).expect("json");
+        assert_eq!(v["playerId"], 1);
+        assert_eq!(v["kind"], "human");
     }
 }

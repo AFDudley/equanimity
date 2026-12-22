@@ -4,6 +4,7 @@ import type {
   BattleSnapshotView,
   BattleUnitView,
   DotTicketView,
+  Element,
   HexDto,
   PlyAction,
 } from "./generated/equanimity_wire";
@@ -11,8 +12,22 @@ import { directionToHex, hexDistance, hexKey, sextantLineHexes, stoneWeight } fr
 import { WebGLHexSurface } from "./hex/renderer";
 import { WebGLJuiceDispatcher } from "./juice/effects";
 import { EquanimityNetClient } from "./net/client";
+import { type AuthSession, PasskeyAuthModal } from "./ui/auth";
 import { DomBattleHud } from "./ui/hud";
 import { findTileAtHex, getActiveUnitId, resolveBowTargetClick } from "./ui/preview";
+import {
+  type ContractsAgentsModel,
+  ContractsAgentsView,
+} from "./views/contracts_agents";
+import {
+  type FieldDetailModel,
+  FieldStrongholdView,
+} from "./views/field";
+import {
+  type WorldFieldCard,
+  type WorldOverviewModel,
+  WorldOverviewView,
+} from "./views/world";
 
 interface QueuedPresentation {
   readonly state: NetStoreState;
@@ -22,6 +37,296 @@ interface QueuedPresentation {
 interface PendingLocalActionMeta {
   readonly actorId: number;
   readonly action: PlyAction;
+}
+
+type ShellTab = "battle" | "world" | "stronghold" | "contracts";
+
+interface WorldApiPayload {
+  readonly world: {
+    readonly worldSeedLabel: string;
+    readonly gameDay: number;
+    readonly season?: string;
+    readonly seq?: number;
+    readonly victory?: { readonly tag: string; readonly winnerId?: number };
+    readonly playerId: number;
+    readonly fields: readonly WorldFieldCard[];
+  };
+  readonly fieldDetails: Readonly<Record<string, FieldDetailModel>>;
+  readonly contractsAgents: ContractsAgentsModel;
+}
+
+interface WorldApiEnvelope {
+  readonly ok: boolean;
+  readonly error?: string;
+  readonly state?: WorldApiPayload;
+}
+
+const AUTH_STORAGE_KEY = "eq_auth_token";
+const NAV_HEIGHT_PX = 36;
+const SHELL_STYLE_ID = "eq-shell-nav-styles";
+
+const SHELL_CSS = `
+:root {
+  --eq-nav-height: ${NAV_HEIGHT_PX}px;
+}
+
+.eq-shell-nav {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: ${NAV_HEIGHT_PX}px;
+  z-index: 90;
+  display: flex;
+  align-items: stretch;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 max(8px, env(safe-area-inset-right)) 0 max(8px, env(safe-area-inset-left));
+  background: #0C0D10;
+  border-bottom: 1px solid #232730;
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  font-size: 10px;
+  color: #EAE8E1;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  white-space: nowrap;
+  box-sizing: border-box;
+}
+
+.eq-shell-nav::-webkit-scrollbar {
+  display: none;
+}
+
+.eq-shell-nav *,
+.eq-shell-nav *::before,
+.eq-shell-nav *::after {
+  box-sizing: border-box;
+}
+
+.eq-shell-nav-left {
+  display: inline-flex;
+  align-items: stretch;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.eq-shell-brand {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 10px 0 4px;
+  margin-right: 4px;
+  border-right: 1px solid #232730;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: #00E5FF;
+  flex-shrink: 0;
+}
+
+.eq-shell-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  padding: 0 11px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: #8E939E;
+  font-family: inherit;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  touch-action: manipulation;
+  transition: color 70ms linear, background-color 70ms linear, border-color 70ms linear;
+}
+
+.eq-shell-tab:hover {
+  background: #14161B;
+  color: #EAE8E1;
+}
+
+.eq-shell-tab[aria-selected="true"] {
+  border-bottom-color: #00E5FF;
+  background: #14161B;
+  color: #EAE8E1;
+}
+
+.eq-shell-auth-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: center;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid #474B52;
+  background: #050507;
+  color: #EAE8E1;
+  font-family: inherit;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  touch-action: manipulation;
+}
+
+.eq-shell-auth-pill:hover {
+  border-color: #00E5FF;
+  color: #00E5FF;
+}
+
+.eq-shell-auth-dot {
+  width: 6px;
+  height: 6px;
+  background: #39FF88;
+  flex-shrink: 0;
+}
+
+.eq-shell-panel {
+  position: fixed;
+  top: ${NAV_HEIGHT_PX}px;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  overflow-x: hidden;
+  background: #050507;
+  color: #EAE8E1;
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+.eq-shell-panel[hidden] {
+  display: none !important;
+}
+
+.eq-shell-actionbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  background: #0C0D10;
+  border-bottom: 1px solid #232730;
+  font-size: 10px;
+  flex-shrink: 0;
+}
+
+.eq-shell-actionbar-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.eq-shell-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 28px;
+  padding: 4px 10px;
+  border: 1px solid #474B52;
+  background: #14161B;
+  color: #EAE8E1;
+  font-family: inherit;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  cursor: pointer;
+  white-space: nowrap;
+  touch-action: manipulation;
+}
+
+.eq-shell-btn:hover:not(:disabled) {
+  background: #EAE8E1;
+  color: #050507;
+}
+
+.eq-shell-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.eq-shell-btn-cyan {
+  border-color: #00E5FF;
+  background: #00E5FF;
+  color: #050507;
+}
+
+.eq-shell-btn-cyan:hover:not(:disabled) {
+  background: #EAE8E1;
+  border-color: #EAE8E1;
+}
+
+.eq-shell-btn[data-active="true"] {
+  border-color: #00E5FF;
+  color: #00E5FF;
+  background: #050507;
+}
+
+.eq-shell-banner {
+  padding: 6px 12px;
+  border-bottom: 1px solid #232730;
+  background: #14161B;
+  color: #8E939E;
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  flex-shrink: 0;
+}
+
+.eq-shell-banner[hidden] {
+  display: none !important;
+}
+
+.eq-shell-banner[data-tone="ok"] {
+  border-bottom-color: rgba(57, 255, 136, 0.4);
+  color: #39FF88;
+}
+
+.eq-shell-banner[data-tone="err"] {
+  border-bottom-color: #FF2A2A;
+  background: #18080A;
+  color: #FF2A2A;
+}
+
+@media (max-width: 600px) {
+  .eq-shell-brand {
+    display: none;
+  }
+  .eq-shell-tab {
+    padding: 0 8px;
+    font-size: 9px;
+  }
+  .eq-shell-auth-pill {
+    padding: 0 7px;
+    font-size: 9px;
+  }
+}
+`;
+
+function ensureShellStyles(): void {
+  if (document.getElementById(SHELL_STYLE_ID) !== null) {
+    return;
+  }
+  const style = document.createElement("style");
+  style.id = SHELL_STYLE_ID;
+  style.textContent = SHELL_CSS;
+  document.head.appendChild(style);
 }
 
 function registerServiceWorker(): void {
@@ -38,8 +343,29 @@ function registerServiceWorker(): void {
   }
 }
 
+function readStoredToken(): string | null {
+  try {
+    return window.localStorage.getItem(AUTH_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredToken(token: string | null): void {
+  try {
+    if (token === null) {
+      window.localStorage.removeItem(AUTH_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(AUTH_STORAGE_KEY, token);
+    }
+  } catch {
+    // ignore storage quota/privacy mode errors
+  }
+}
+
 function boot(): void {
   registerServiceWorker();
+  ensureShellStyles();
 
   const root = document.getElementById("app");
   if (root === null) {
@@ -54,25 +380,332 @@ function boot(): void {
   root.style.overflow = "hidden";
   root.style.background = "#050507";
 
+  const params = new URLSearchParams(window.location.search);
+  const rawMatchId = Number(params.get("matchId") ?? "1");
+  let matchId = Number.isInteger(rawMatchId) && rawMatchId > 0 ? rawMatchId : 1;
+
+  const queryToken = params.get("token");
+  const savedToken = readStoredToken();
+  let authToken = queryToken ?? savedToken ?? "dev-p1";
+  let currentSession: AuthSession = {
+    token: authToken,
+    playerId: authToken === "p2" || authToken === "dev-p2" ? 2 : 1,
+    username: authToken === "dev-p2" ? "DEV-P2" : authToken === "dev-p1" ? "DEV-P1" : "PLAYER",
+    kind: "human",
+  };
+  let localPlayerId = currentSession.playerId;
+
+  const wsProto = window.location.protocol === "https:" ? "wss:" : "ws:";
+  const buildWsUrl = (mid: number): string =>
+    params.get("ws") ?? `${wsProto}//${window.location.host}/ws/matches/${mid}`;
+
+  // === Top Navigation Bar (height: 36px, PERMITTED // RIXIM) ===
+  const navBar = document.createElement("nav");
+  navBar.className = "eq-shell-nav";
+  navBar.setAttribute("aria-label", "Primary navigation");
+
+  const navLeft = document.createElement("div");
+  navLeft.className = "eq-shell-nav-left";
+  navLeft.setAttribute("role", "tablist");
+
+  const brand = document.createElement("span");
+  brand.className = "eq-shell-brand";
+  brand.textContent = "EQUANIMITY";
+  navLeft.appendChild(brand);
+
+  const tabButtons = new Map<ShellTab, HTMLButtonElement>();
+  const addNavTab = (tab: ShellTab, label: string): void => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "eq-shell-tab";
+    btn.setAttribute("role", "tab");
+    btn.setAttribute("aria-selected", tab === "battle" ? "true" : "false");
+    btn.textContent = label;
+    btn.addEventListener("click", () => switchTab(tab));
+    navLeft.appendChild(btn);
+    tabButtons.set(tab, btn);
+  };
+
+  addNavTab("battle", "BATTLE");
+  addNavTab("world", "WORLD");
+  addNavTab("stronghold", "STRONGHOLD");
+  addNavTab("contracts", "CONTRACTS & AGENTS");
+
+  const authPillBtn = document.createElement("button");
+  authPillBtn.type = "button";
+  authPillBtn.className = "eq-shell-auth-pill";
+  const authDot = document.createElement("span");
+  authDot.className = "eq-shell-auth-dot";
+  const authLabel = document.createElement("span");
+  authLabel.textContent = `#${currentSession.playerId} ${currentSession.username}`;
+  authPillBtn.appendChild(authDot);
+  authPillBtn.appendChild(authLabel);
+
+  navBar.appendChild(navLeft);
+  navBar.appendChild(authPillBtn);
+  root.appendChild(navBar);
+
+  // === Battle Stage (starts cleanly below 36px nav bar) ===
+  const battleStage = document.createElement("div");
+  battleStage.style.position = "fixed";
+  battleStage.style.top = `${NAV_HEIGHT_PX}px`;
+  battleStage.style.left = "0";
+  battleStage.style.right = "0";
+  battleStage.style.bottom = "0";
+  root.appendChild(battleStage);
+
   const canvasHost = document.createElement("div");
   canvasHost.style.position = "absolute";
   canvasHost.style.inset = "0";
-  root.appendChild(canvasHost);
+  battleStage.appendChild(canvasHost);
 
   const hudHost = document.createElement("div");
   hudHost.style.position = "absolute";
   hudHost.style.inset = "0";
   hudHost.style.pointerEvents = "none";
-  root.appendChild(hudHost);
+  battleStage.appendChild(hudHost);
 
-  const params = new URLSearchParams(window.location.search);
-  const rawMatchId = Number(params.get("matchId") ?? "1");
-  const matchId = Number.isInteger(rawMatchId) && rawMatchId > 0 ? rawMatchId : 1;
-  const authToken = params.get("token") ?? "dev-p1";
-  const localPlayerId = authToken === "p2" || authToken === "dev-p2" ? 2 : 1;
-  const wsProto = window.location.protocol === "https:" ? "wss:" : "ws:";
-  const wsUrl = params.get("ws") ?? `${wsProto}//${window.location.host}/ws/matches/${matchId}`;
+  // === World Panel ===
+  const worldPanel = document.createElement("div");
+  worldPanel.className = "eq-shell-panel";
+  worldPanel.hidden = true;
 
+  const worldBar = document.createElement("div");
+  worldBar.className = "eq-shell-actionbar";
+  const worldBarInfo = document.createElement("div");
+  worldBarInfo.className = "eq-shell-actionbar-group";
+  const worldClockPill = document.createElement("span");
+  worldClockPill.style.color = "#00E5FF";
+  worldClockPill.style.fontWeight = "700";
+  worldClockPill.textContent = "DAY 0 · EARTH SEASON";
+  worldBarInfo.appendChild(worldClockPill);
+
+  const worldBarBtns = document.createElement("div");
+  worldBarBtns.className = "eq-shell-actionbar-group";
+  const refreshWorldBtn = document.createElement("button");
+  refreshWorldBtn.type = "button";
+  refreshWorldBtn.className = "eq-shell-btn";
+  refreshWorldBtn.textContent = "SYNC WORLD";
+  refreshWorldBtn.addEventListener("click", () => {
+    void fetchWorldState();
+  });
+  const advanceDayBtn = document.createElement("button");
+  advanceDayBtn.type = "button";
+  advanceDayBtn.className = "eq-shell-btn eq-shell-btn-cyan";
+  advanceDayBtn.textContent = "ADVANCE DAY";
+  advanceDayBtn.addEventListener("click", () => {
+    void sendWorldCommand({ tag: "advanceDay" }, "Advanced world clock +1 game day.");
+  });
+  worldBarBtns.appendChild(refreshWorldBtn);
+  worldBarBtns.appendChild(advanceDayBtn);
+  worldBar.appendChild(worldBarInfo);
+  worldBar.appendChild(worldBarBtns);
+
+  const worldBanner = document.createElement("div");
+  worldBanner.className = "eq-shell-banner";
+  worldBanner.hidden = true;
+
+  const worldView = new WorldOverviewView();
+  worldPanel.appendChild(worldBar);
+  worldPanel.appendChild(worldBanner);
+  worldPanel.appendChild(worldView.element);
+  root.appendChild(worldPanel);
+
+  // === Stronghold Panel ===
+  const strongholdPanel = document.createElement("div");
+  strongholdPanel.className = "eq-shell-panel";
+  strongholdPanel.hidden = true;
+
+  const strongholdBar = document.createElement("div");
+  strongholdBar.className = "eq-shell-actionbar";
+  const strongholdSwitchGroup = document.createElement("div");
+  strongholdSwitchGroup.className = "eq-shell-actionbar-group";
+  const strongholdRightGroup = document.createElement("div");
+  strongholdRightGroup.className = "eq-shell-actionbar-group";
+  const strongholdAdvBtn = document.createElement("button");
+  strongholdAdvBtn.type = "button";
+  strongholdAdvBtn.className = "eq-shell-btn eq-shell-btn-cyan";
+  strongholdAdvBtn.textContent = "ADVANCE DAY";
+  strongholdAdvBtn.addEventListener("click", () => {
+    void sendWorldCommand({ tag: "advanceDay" }, "Advanced world clock +1 game day.");
+  });
+  strongholdRightGroup.appendChild(strongholdAdvBtn);
+  strongholdBar.appendChild(strongholdSwitchGroup);
+  strongholdBar.appendChild(strongholdRightGroup);
+
+  const strongholdBanner = document.createElement("div");
+  strongholdBanner.className = "eq-shell-banner";
+  strongholdBanner.hidden = true;
+
+  const strongholdView = new FieldStrongholdView();
+  strongholdPanel.appendChild(strongholdBar);
+  strongholdPanel.appendChild(strongholdBanner);
+  strongholdPanel.appendChild(strongholdView.element);
+  root.appendChild(strongholdPanel);
+
+  // === Contracts & Agents Panel ===
+  const contractsPanel = document.createElement("div");
+  contractsPanel.className = "eq-shell-panel";
+  contractsPanel.hidden = true;
+
+  const caBar = document.createElement("div");
+  caBar.className = "eq-shell-actionbar";
+  const caLeftGroup = document.createElement("div");
+  caLeftGroup.className = "eq-shell-actionbar-group";
+  const caClockPill = document.createElement("span");
+  caClockPill.style.color = "#00E5FF";
+  caClockPill.style.fontWeight = "700";
+  caClockPill.textContent = "AUTHORITATIVE LEAN LEDGER";
+  caLeftGroup.appendChild(caClockPill);
+  const caRightGroup = document.createElement("div");
+  caRightGroup.className = "eq-shell-actionbar-group";
+  const caAdvBtn = document.createElement("button");
+  caAdvBtn.type = "button";
+  caAdvBtn.className = "eq-shell-btn eq-shell-btn-cyan";
+  caAdvBtn.textContent = "ADVANCE DAY";
+  caAdvBtn.addEventListener("click", () => {
+    void sendWorldCommand({ tag: "advanceDay" }, "Advanced world clock +1 game day.");
+  });
+  caRightGroup.appendChild(caAdvBtn);
+  caBar.appendChild(caLeftGroup);
+  caBar.appendChild(caRightGroup);
+
+  const caBanner = document.createElement("div");
+  caBanner.className = "eq-shell-banner";
+  caBanner.hidden = true;
+
+  const contractsAgentsView = new ContractsAgentsView();
+  contractsPanel.appendChild(caBar);
+  contractsPanel.appendChild(caBanner);
+  contractsPanel.appendChild(contractsAgentsView.element);
+  root.appendChild(contractsPanel);
+
+  // === Shell State ===
+  let activeTab: ShellTab = "battle";
+  let worldPayload: WorldApiPayload | null = null;
+  let selectedWorldFieldId: number | null = null;
+  let activeQuadrantFilter: Element | null = null;
+  let selectedStrongholdFieldId: number | null = null;
+
+  const showBanner = (msg: string, tone: "ok" | "err" | "info"): void => {
+    for (const b of [worldBanner, strongholdBanner, caBanner]) {
+      b.textContent = msg;
+      b.dataset["tone"] = tone;
+      b.hidden = msg.length === 0;
+    }
+  };
+
+  const renderWorldPanels = (): void => {
+    if (worldPayload === null) {
+      return;
+    }
+    const w = worldPayload.world;
+    const seasonLabel = (w.season ?? "earth").toUpperCase();
+    worldClockPill.textContent = `DAY ${w.gameDay} · ${seasonLabel} SEASON · SEQ ${w.seq ?? 0}`;
+    caClockPill.textContent = `DAY ${w.gameDay} · PLAYER #${w.playerId} · LEAN KERNEL`;
+
+    const detailIds = Object.keys(worldPayload.fieldDetails)
+      .map((k) => Number(k))
+      .filter((n) => Number.isFinite(n))
+      .sort((a, b) => a - b);
+
+    if (
+      selectedStrongholdFieldId === null ||
+      worldPayload.fieldDetails[String(selectedStrongholdFieldId)] === undefined
+    ) {
+      const ownFirst = detailIds.find(
+        (id) => worldPayload?.fieldDetails[String(id)]?.isOwner === true,
+      );
+      selectedStrongholdFieldId = ownFirst ?? detailIds[0] ?? null;
+    }
+
+    if (selectedWorldFieldId === null) {
+      selectedWorldFieldId = selectedStrongholdFieldId;
+    }
+
+    const overviewModel: WorldOverviewModel = {
+      worldSeedLabel: w.worldSeedLabel,
+      gameDay: w.gameDay,
+      playerId: w.playerId,
+      fields: w.fields,
+      selectedFieldId: selectedWorldFieldId,
+      activeQuadrantFilter,
+    };
+    worldView.update(overviewModel);
+
+    // Stronghold selector strip
+    strongholdSwitchGroup.replaceChildren();
+    for (const fid of detailIds) {
+      const detail = worldPayload.fieldDetails[String(fid)];
+      if (detail === undefined) continue;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "eq-shell-btn";
+      btn.dataset["active"] = fid === selectedStrongholdFieldId ? "true" : "false";
+      const phaseSuffix = detail.phase === "battle" ? " · BATTLE" : "";
+      const ownerTag = detail.isOwner ? "" : " [INTEL]";
+      btn.textContent = `FIELD #${fid} (${detail.quadrant[0]?.toUpperCase() ?? ""}${phaseSuffix}${ownerTag})`;
+      btn.addEventListener("click", () => {
+        selectedStrongholdFieldId = fid;
+        renderWorldPanels();
+      });
+      strongholdSwitchGroup.appendChild(btn);
+    }
+
+    if (selectedStrongholdFieldId !== null) {
+      const detail = worldPayload.fieldDetails[String(selectedStrongholdFieldId)];
+      if (detail !== undefined) {
+        strongholdView.update(detail);
+      }
+    }
+
+    contractsAgentsView.update(worldPayload.contractsAgents);
+  };
+
+  const fetchWorldState = async (): Promise<void> => {
+    try {
+      const resp = await fetch("/api/world/state", {
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      const data = (await resp.json()) as WorldApiEnvelope;
+      if (!resp.ok || !data.ok || data.state === undefined) {
+        showBanner(data.error ?? `Failed to load world state (${resp.status})`, "err");
+        return;
+      }
+      worldPayload = data.state;
+      renderWorldPanels();
+    } catch (err) {
+      showBanner(err instanceof Error ? err.message : "Network error loading world state", "err");
+    }
+  };
+
+  const sendWorldCommand = async (
+    cmd: Record<string, unknown>,
+    successMsg: string,
+  ): Promise<void> => {
+    try {
+      const resp = await fetch("/api/world/command", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify(cmd),
+      });
+      const data = (await resp.json()) as WorldApiEnvelope;
+      if (!resp.ok || !data.ok || data.state === undefined) {
+        showBanner(data.error ?? `Command refused (${resp.status})`, "err");
+        return;
+      }
+      worldPayload = data.state;
+      renderWorldPanels();
+      showBanner(successMsg, "ok");
+    } catch (err) {
+      showBanner(err instanceof Error ? err.message : "Network error submitting command", "err");
+    }
+  };
+
+  // === Battle Engine Setup ===
   const net = new EquanimityNetClient({ authToken });
   const hexSurface = new WebGLHexSurface({ container: canvasHost, localPlayerId });
   const juice = new WebGLJuiceDispatcher({
@@ -86,6 +719,242 @@ function boot(): void {
     onRetro: (mode) => hexSurface.setRetroMode(mode),
   });
 
+  const resizeBattleCanvas = (): void => {
+    const w = canvasHost.clientWidth || window.innerWidth;
+    const h = canvasHost.clientHeight || Math.max(200, window.innerHeight - NAV_HEIGHT_PX);
+    hexSurface.resize(w, h);
+  };
+
+  const switchTab = (tab: ShellTab): void => {
+    activeTab = tab;
+    for (const [k, btn] of tabButtons.entries()) {
+      btn.setAttribute("aria-selected", k === tab ? "true" : "false");
+    }
+    battleStage.hidden = tab !== "battle";
+    worldPanel.hidden = tab !== "world";
+    strongholdPanel.hidden = tab !== "stronghold";
+    contractsPanel.hidden = tab !== "contracts";
+
+    if (tab === "battle") {
+      requestAnimationFrame(() => resizeBattleCanvas());
+    } else {
+      if (worldPayload === null) {
+        void fetchWorldState();
+      } else {
+        renderWorldPanels();
+      }
+    }
+  };
+
+  const openBattleMatch = (targetMatchId: number): void => {
+    matchId = targetMatchId;
+    const url = new URL(window.location.href);
+    url.searchParams.set("matchId", String(targetMatchId));
+    window.history.replaceState(null, "", url.toString());
+    lastSnapshot = null;
+    pendingAction = null;
+    presentationQueue.length = 0;
+    if (playbackTimer !== null) {
+      window.clearTimeout(playbackTimer);
+      playbackTimer = null;
+    }
+    switchTab("battle");
+    net.connect(buildWsUrl(matchId), matchId);
+  };
+
+  // Wire WorldOverviewView events
+  worldView.onEvent((ev) => {
+    switch (ev.tag) {
+      case "filterQuadrant":
+        activeQuadrantFilter = ev.quadrant;
+        renderWorldPanels();
+        return;
+      case "selectField":
+        selectedWorldFieldId = ev.fieldId;
+        if (worldPayload?.fieldDetails[String(ev.fieldId)] !== undefined) {
+          selectedStrongholdFieldId = ev.fieldId;
+        }
+        renderWorldPanels();
+        return;
+      case "enterField":
+        selectedWorldFieldId = ev.fieldId;
+        selectedStrongholdFieldId = ev.fieldId;
+        switchTab("stronghold");
+        return;
+      case "moveSquad":
+        void sendWorldCommand(
+          { tag: "enqueueAttack", fieldId: ev.fieldId },
+          `Enqueued attacking squad on Field #${ev.fieldId}.`,
+        );
+        return;
+    }
+  });
+
+  // Wire FieldStrongholdView events
+  strongholdView.onEvent((ev) => {
+    switch (ev.tag) {
+      case "backToWorld":
+        switchTab("world");
+        return;
+      case "enterBattle":
+        openBattleMatch(ev.fieldId);
+        return;
+      case "requestFeedGarrison":
+        void sendWorldCommand(
+          { tag: "feedGarrison", fieldId: ev.fieldId },
+          `Fed garrison on Field #${ev.fieldId} via Lean Transmuter.`,
+        );
+        return;
+      case "requestForgeWeapon":
+        void sendWorldCommand(
+          {
+            tag: "forgeWeapon",
+            fieldId: ev.fieldId,
+            kind: ev.kind,
+            primary: ev.primary,
+            need: ev.need,
+          },
+          `Forged ${ev.primary.toUpperCase()} ${ev.kind.toUpperCase()} in Field #${ev.fieldId} Armory.`,
+        );
+        return;
+      case "inspectUnit":
+        showBanner(`Inspecting ${ev.unitKind.toUpperCase()} #${ev.unitId}.`, "info");
+        return;
+    }
+  });
+
+  // Wire ContractsAgentsView events
+  contractsAgentsView.onEvent((ev) => {
+    switch (ev.tag) {
+      case "switchTab":
+        return;
+      case "acceptContract":
+        void sendWorldCommand(
+          { tag: "acceptContract", contractId: ev.contractId },
+          `Accepted contract #${ev.contractId} (queued for next-day ratification).`,
+        );
+        return;
+      case "rejectContract":
+        void sendWorldCommand(
+          { tag: "rejectContract", contractId: ev.contractId },
+          `Rejected contract #${ev.contractId}.`,
+        );
+        return;
+      case "breakContract":
+        void sendWorldCommand(
+          { tag: "breakContract", contractId: ev.contractId },
+          `Requested break on contract #${ev.contractId}.`,
+        );
+        return;
+      case "createAgent":
+        void sendWorldCommand(
+          { tag: "createAgent", name: ev.name, hostMode: ev.hostMode },
+          `Registered agent '${ev.name}' (${ev.hostMode}).`,
+        );
+        return;
+      case "startAgent":
+        void sendWorldCommand(
+          { tag: "startAgent", agentId: ev.agentId },
+          `Started agent #${ev.agentId}.`,
+        );
+        return;
+      case "stopAgent":
+        void sendWorldCommand(
+          { tag: "stopAgent", agentId: ev.agentId },
+          `Stopped agent #${ev.agentId}.`,
+        );
+        return;
+      case "listAgentForSale":
+        void sendWorldCommand(
+          { tag: "listAgentForSale", agentId: ev.agentId, price: ev.price },
+          `Listed agent #${ev.agentId} on the marketplace.`,
+        );
+        return;
+      case "buyAgent":
+        void sendWorldCommand(
+          { tag: "buyAgent", agentId: ev.agentId },
+          `Purchased agent #${ev.agentId} via conserved Lean Transmuter.`,
+        );
+        return;
+    }
+  });
+
+  // === Passkey Identity Modal ===
+  const applyAuthenticatedSession = (session: AuthSession, persist: boolean): void => {
+    currentSession = session;
+    authToken = session.token;
+    localPlayerId = session.playerId;
+    if (persist) {
+      writeStoredToken(session.token);
+    }
+    authLabel.textContent = `#${session.playerId} ${session.username}`;
+    hud.setLocalPlayerId(localPlayerId);
+    hexSurface.setLocalPlayerId(localPlayerId);
+    net.setAuthToken(authToken);
+    net.connect(buildWsUrl(matchId), matchId);
+    selectedStrongholdFieldId = null;
+    void fetchWorldState();
+  };
+
+  const authModal = new PasskeyAuthModal({
+    onAuthenticated: (session) => {
+      applyAuthenticatedSession(session, true);
+    },
+    onSignOut: () => {
+      writeStoredToken(null);
+      applyAuthenticatedSession(
+        {
+          token: "dev-p1",
+          playerId: 1,
+          username: "DEV-P1",
+          kind: "human",
+        },
+        false,
+      );
+    },
+  });
+  root.appendChild(authModal.element);
+
+  authPillBtn.addEventListener("click", () => {
+    authModal.open(currentSession);
+  });
+
+  const hydrateCurrentIdentity = async (): Promise<void> => {
+    try {
+      const resp = await fetch("/api/auth/me", {
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      if (!resp.ok) {
+        if (authToken !== "dev-p1") {
+          writeStoredToken(null);
+          applyAuthenticatedSession(
+            { token: "dev-p1", playerId: 1, username: "DEV-P1", kind: "human" },
+            false,
+          );
+        }
+        return;
+      }
+      const data = (await resp.json()) as {
+        playerId: number;
+        username: string;
+        kind: "human" | "externalAgent";
+      };
+      currentSession = {
+        token: authToken,
+        playerId: data.playerId,
+        username: data.username,
+        kind: data.kind,
+      };
+      localPlayerId = data.playerId;
+      authLabel.textContent = `#${data.playerId} ${data.username}`;
+      hud.setLocalPlayerId(localPlayerId);
+      hexSurface.setLocalPlayerId(localPlayerId);
+    } catch {
+      // keep fallback label if offline
+    }
+  };
+
+  // === Battle Gameplay Wiring (Preserved Intact) ===
   let selectedUnitId: number | null = null;
   let hoveredHex: HexDto | null = null;
   let hoveredQuickTargetId: number | null = null;
@@ -95,7 +964,6 @@ function boot(): void {
   let lastLocalSubmitted: PendingLocalActionMeta | null = null;
   let firstBotBeatAfterStrike = false;
 
-  // Authoritative Lean preview cache keyed by `${seq}|${actorId}|${actionKey}`
   const previewCache = new Map<string, ActionPreviewView>();
   const inflightPreviews = new Set<string>();
   let prefetchedSeq: number | null = null;
@@ -169,7 +1037,9 @@ function boot(): void {
             (u) => u.pos.x === h.x && u.pos.y === h.y && u.pos.z === h.z,
           );
           if (tgt === undefined) continue;
-          const pv = previewCache.get(previewCacheKey(snap.seq, actor.id, buildTargetAction(actor, h)));
+          const pv = previewCache.get(
+            previewCacheKey(snap.seq, actor.id, buildTargetAction(actor, h)),
+          );
           if (pv !== undefined) {
             map.set(tgt.id, pv);
           }
@@ -179,7 +1049,6 @@ function boot(): void {
     hud.setQuickTargetPreviews(map);
   };
 
-  // Paced presentation queue so rapid bot turns play sequentially (~440ms per beat!)
   const presentationQueue: QueuedPresentation[] = [];
   let playbackTimer: number | null = null;
 
@@ -249,7 +1118,6 @@ function boot(): void {
           ? [act.target]
           : [];
 
-    // 1) Highest priority: hovering an attack/heal option on the bottom action bar overrides board hover & locked preview
     if (hoveredQuickTargetId !== null) {
       const tgt = snap.units.find((u) => u.id === hoveredQuickTargetId);
       if (tgt !== undefined && snap.legalTargets.some((h) => hexKey(h) === hexKey(tgt.pos))) {
@@ -261,7 +1129,6 @@ function boot(): void {
       }
     }
 
-    // 2) Next priority: hovering a legal target hex directly on the 3D board
     if (hoveredHex !== null) {
       const hk = hexKey(hoveredHex);
       if (snap.legalTargets.some((h) => hexKey(h) === hk)) {
@@ -273,7 +1140,6 @@ function boot(): void {
       }
     }
 
-    // 3) Fallback: locked-in pending attack preview (including multi-target Bow volleys!)
     if (pendingAction !== null && (pendingAction.tag === "targetSingle" || pendingAction.tag === "targetBow")) {
       return {
         aimHexes: extractAimHexes(pendingAction),
@@ -323,7 +1189,6 @@ function boot(): void {
     hexSurface.setImpactPreviewHexes(preview !== null ? preview.affectedHexes : []);
     hud.setActionPreview(preview);
 
-    // Update authoritative tile defense telemetry for Move preview or hovered/tapped tile!
     const origTile = activeUnit !== undefined ? findTileAtHex(snap, activeUnit.pos) : null;
     if (pendingAction !== null && pendingAction.tag === "move") {
       hud.setInspectedTile(findTileAtHex(snap, pendingAction.dest), origTile, true);
@@ -359,7 +1224,6 @@ function boot(): void {
     const added: DotTicketView[] = [];
     for (const nd of nextDots) {
       if (nd.remaining <= 0) continue;
-      // Match unchanged ticket first, then ticked ticket (prev.remaining - 1)
       let match = unmatchedPrev.find(
         (p) =>
           !p.used &&
@@ -398,7 +1262,6 @@ function boot(): void {
     const mountedRiderIds = new Set<number>();
     const mountedWildIds = new Set<number>();
 
-    // 0) Detect Wild Nescient mounting (Scient transitions to "mounted" while Wild Nescient merges in)
     for (const nextU of next.units) {
       const prevU = prev.units.find((u) => u.id === nextU.id);
       if (prevU !== undefined && prevU.kind === "scient" && nextU.kind === "mounted") {
@@ -422,7 +1285,6 @@ function boot(): void {
       }
     }
 
-    // 1) Detect movement
     for (const nextU of next.units) {
       if (mountedRiderIds.has(nextU.id)) continue;
       const prevU = prev.units.find((u) => u.id === nextU.id);
@@ -439,7 +1301,6 @@ function boot(): void {
       }
     }
 
-    // 2) Collect KOs, damage, heals, and newly applied Glove DoTs/HoTs
     const koUnits: BattleUnitView[] = [];
     for (const prevU of prev.units) {
       if (!next.units.some((u) => u.id === prevU.id) && !mountedWildIds.has(prevU.id)) {
@@ -465,7 +1326,6 @@ function boot(): void {
     const hasCombatEffect =
       koUnits.length > 0 || damagedUnits.length > 0 || healedUnits.length > 0 || addedDots.length > 0;
 
-    // 3) Fire cohesive weapon VFX + attacker lunge ONCE per attack (local AND bot!)
     const wasExplicitTarget =
       (next.phase.tag === "secondAction" && next.phase.firstKind === "targeted") ||
       (lastLocalSubmitted !== null &&
@@ -549,7 +1409,6 @@ function boot(): void {
       }
     }
 
-    // 4) Per-unit KO effects & strong camera micro-shake
     for (const prevU of koUnits) {
       hexSurface.emitKoShatter(prevU.pos, prevU.primary);
       hexSurface.triggerCameraShake(0.72, 340);
@@ -558,7 +1417,6 @@ function boot(): void {
       hud.pushCombatLog(`#${prevU.id} ${prevU.weapon.toUpperCase()} DEFEATED!`, "ko");
     }
 
-    // 5) Per-unit HP damage & heal feedback + punchy camera micro-shake on real hits
     for (const { next: nextU, diff } of damagedUnits) {
       const tileComp = tileByKey.get(hexKey(nextU.pos));
       const tileW = tileComp !== undefined ? stoneWeight(tileComp) : 0;
@@ -590,7 +1448,6 @@ function boot(): void {
       hud.pushCombatLog(`#${nextU.id} healed +${heal} HP`, "heal");
     }
 
-    // 6) Newly applied Glove DoT / HoT tickets (never misclassified as 0 · TILE SHIELD!)
     for (const dot of addedDots) {
       const tgt =
         next.units.find((u) => u.id === dot.targetId) ??
@@ -614,7 +1471,6 @@ function boot(): void {
       }
     }
 
-    // 7) 0-DAMAGE BLOCKED ATTACK: crystalline 3D hex prism aegis rises cleanly (NO camera shake!)
     if (wasExplicitTarget && !hasCombatEffect && prevActor !== undefined) {
       for (const targetHex of attackTargetHexes) {
         const defender = next.units.find(
@@ -727,24 +1583,19 @@ function boot(): void {
   });
 
   net.subscribe((state) => {
-    // Immediate presentation for non-snapshot status changes or initial load
     if (state.snapshot === null || lastSnapshot === null) {
       applyPresentedState(state);
       return;
     }
-    // Check if this snapshot is a new seq relative to the latest queued/presented snapshot
     const tailSnap = presentationQueue.length > 0
       ? presentationQueue[presentationQueue.length - 1]!.state.snapshot
       : lastSnapshot;
     if (tailSnap !== null && state.snapshot.seq === tailSnap.seq) {
-      // Refusal or metadata update — apply immediately if queue empty
       if (presentationQueue.length === 0) {
         applyPresentedState(state);
       }
       return;
     }
-    // Pace bot turns: 760ms for the first bot beat after a player strike so player VFX/lunge/popups
-    // finish visibly before the bot moves, then 560ms for subsequent bot beats.
     const tailActorId = tailSnap !== null ? getActiveUnitId(tailSnap) : null;
     const tailActor = tailActorId !== null && tailSnap !== null
       ? tailSnap.units.find((u) => u.id === tailActorId)
@@ -791,9 +1642,7 @@ function boot(): void {
 
   hud.onNewMatch(() => {
     const nextId = Math.floor(Date.now() / 1000) % 900000 + 100;
-    const url = new URL(window.location.href);
-    url.searchParams.set("matchId", String(nextId));
-    window.location.href = url.toString();
+    openBattleMatch(nextId);
   });
 
   hud.onHoverQuickTarget((targetUnitId) => {
@@ -849,7 +1698,6 @@ function boot(): void {
     }
 
     const action: PlyAction = { tag: "targetSingle", target: tgt.pos };
-    // If already previewing this exact target, 2nd click fires immediately; 1st click previews with green 3D arc!
     const samePreview =
       pendingAction !== null &&
       pendingAction.tag === "targetSingle" &&
@@ -879,11 +1727,23 @@ function boot(): void {
   });
 
   window.addEventListener("resize", () => {
-    hexSurface.resize(window.innerWidth, window.innerHeight);
+    if (activeTab === "battle") {
+      resizeBattleCanvas();
+    }
   });
 
-  net.connect(wsUrl, matchId);
+  // Initial tab: respect optional `?tab=world|stronghold|contracts`, default to `battle`
+  const requestedTab = params.get("tab");
+  const initialTab: ShellTab =
+    requestedTab === "world" || requestedTab === "stronghold" || requestedTab === "contracts"
+      ? requestedTab
+      : "battle";
+
+  resizeBattleCanvas();
+  net.connect(buildWsUrl(matchId), matchId);
   refreshHud();
+  switchTab(initialTab);
+  void hydrateCurrentIdentity().then(() => fetchWorldState());
 }
 
 boot();

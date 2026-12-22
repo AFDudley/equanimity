@@ -13,7 +13,7 @@ OUT_SO="$OUT_DIR/libequanimity.so"
 SHIM_C="$REPO_ROOT/c_shim/equanimity_ffi.c"
 SHIM_O="$OUT_DIR/equanimity_ffi.o"
 
-lake build Equanimity.Wire.Dispatch EquanimityShell.Ffi Equanimity.Wire.Dispatch:c.o EquanimityShell.Ffi:c.o
+lake build Equanimity.Wire.Dispatch Equanimity.Wire.WorldDispatch EquanimityShell.Ffi Equanimity.Wire.Dispatch:c.o Equanimity.Wire.WorldDispatch:c.o EquanimityShell.Ffi:c.o
 
 mapfile -t LEAN_C_FILES < <(
   find "$IR_DIR" -type f -name '*.c' ! -name 'Main.c' | sort

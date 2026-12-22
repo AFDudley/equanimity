@@ -52,18 +52,21 @@ const HUD_CSS = `
   --eq-accent-world: #EAE8E1;
 
   position: fixed;
-  inset: 0;
+  top: var(--eq-nav-height, 0px);
+  left: 0;
+  right: 0;
+  bottom: 0;
   width: 100%;
   max-width: 100vw;
-  height: 100vh;
-  height: 100dvh;
+  height: calc(100vh - var(--eq-nav-height, 0px));
+  height: calc(100dvh - var(--eq-nav-height, 0px));
   overflow: hidden;
   z-index: 40;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr) auto;
   gap: 8px;
-  padding: max(10px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+  padding: 10px max(12px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
   pointer-events: none;
   box-sizing: border-box;
   font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
@@ -1240,7 +1243,7 @@ const HUD_CSS = `
 @media (max-width: 768px), (max-height: 540px) {
   .eq-hud-root {
     gap: 6px;
-    padding: max(6px, env(safe-area-inset-top)) max(6px, env(safe-area-inset-right)) max(18px, env(safe-area-inset-bottom)) max(6px, env(safe-area-inset-left));
+    padding: 6px max(6px, env(safe-area-inset-right)) max(18px, env(safe-area-inset-bottom)) max(6px, env(safe-area-inset-left));
   }
 
   .eq-hud-topbar {

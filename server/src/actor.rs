@@ -30,6 +30,15 @@ enum ActorRequest {
         match_id: u64,
         reply: oneshot::Sender<Option<BattleSnapshotView>>,
     },
+    QueryWorld {
+        actor_player_id: u64,
+        reply: oneshot::Sender<Result<serde_json::Value, String>>,
+    },
+    StepWorld {
+        actor_player_id: u64,
+        command_json: String,
+        reply: oneshot::Sender<Result<serde_json::Value, String>>,
+    },
 }
 
 /// Cloneable async handle to the single dedicated Lean battle actor thread.
@@ -82,6 +91,47 @@ impl BattleActorHandle for ActorHandle {
 
     fn subscribe(&self) -> broadcast::Receiver<ServerEnvelope> {
         self.events_tx.subscribe()
+    }
+
+    async fn query_world_state(&self, actor_player_id: u64) -> Result<serde_json::Value, String> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        if self
+            .cmd_tx
+            .send(ActorRequest::QueryWorld {
+                actor_player_id,
+                reply: reply_tx,
+            })
+            .await
+            .is_err()
+        {
+            return Err("battle actor channel is closed".to_string());
+        }
+        reply_rx
+            .await
+            .unwrap_or_else(|_| Err("battle actor dropped world query reply".to_string()))
+    }
+
+    async fn submit_world_command(
+        &self,
+        actor_player_id: u64,
+        command_json: String,
+    ) -> Result<serde_json::Value, String> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        if self
+            .cmd_tx
+            .send(ActorRequest::StepWorld {
+                actor_player_id,
+                command_json,
+                reply: reply_tx,
+            })
+            .await
+            .is_err()
+        {
+            return Err("battle actor channel is closed".to_string());
+        }
+        reply_rx
+            .await
+            .unwrap_or_else(|_| Err("battle actor dropped world command reply".to_string()))
     }
 }
 
@@ -146,6 +196,7 @@ impl SingleThreadBattleActor {
                     kernel,
                     snapshots: HashMap::new(),
                     hydrated_matches: HashSet::new(),
+                    world_hydrated: false,
                     events_tx: thread_events_tx,
                 };
                 state.run_loop(cmd_rx);
@@ -178,6 +229,7 @@ struct ActorState<S, K> {
     kernel: K,
     snapshots: HashMap<u64, BattleSnapshotView>,
     hydrated_matches: HashSet<u64>,
+    world_hydrated: bool,
     events_tx: broadcast::Sender<ServerEnvelope>,
 }
 
@@ -197,8 +249,92 @@ where
                     let snap = self.get_or_recover_snapshot(match_id).ok().flatten();
                     let _ = reply.send(snap);
                 }
+                ActorRequest::QueryWorld {
+                    actor_player_id,
+                    reply,
+                } => {
+                    let res = self.handle_query_world(actor_player_id);
+                    let _ = reply.send(res);
+                }
+                ActorRequest::StepWorld {
+                    actor_player_id,
+                    command_json,
+                    reply,
+                } => {
+                    let res = self.handle_step_world(actor_player_id, &command_json);
+                    let _ = reply.send(res);
+                }
             }
         }
+    }
+
+    fn hydrate_world_if_needed(&mut self) -> Result<(), String> {
+        if self.world_hydrated {
+            return Ok(());
+        }
+        let events = self
+            .store
+            .load_world_events()
+            .map_err(|e| format!("failed to load persisted world events: {e}"))?;
+        if events.is_empty() {
+            self.world_hydrated = true;
+            return Ok(());
+        }
+
+        let kernel_seq = self
+            .kernel
+            .step_world_json(1, r#"{"tag":"getState"}"#)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+            .and_then(|v| v["state"]["world"]["seq"].as_u64())
+            .unwrap_or(0);
+
+        for ev in &events {
+            if ev.seq <= kernel_seq {
+                continue;
+            }
+            let _ = self
+                .kernel
+                .step_world_json(ev.actor_player_id, &ev.command_json)
+                .map_err(|e| format!("world hydration replay failed at seq {}: {:?}", ev.seq, e))?;
+        }
+        self.world_hydrated = true;
+        Ok(())
+    }
+
+    fn handle_query_world(&mut self, actor_player_id: u64) -> Result<serde_json::Value, String> {
+        self.hydrate_world_if_needed()?;
+        let raw = self
+            .kernel
+            .step_world_json(actor_player_id, r#"{"tag":"getState"}"#)
+            .map_err(|e| format!("world query FFI error: {e:?}"))?;
+        serde_json::from_str(&raw).map_err(|e| format!("invalid world state JSON from Lean: {e}"))
+    }
+
+    fn handle_step_world(
+        &mut self,
+        actor_player_id: u64,
+        command_json: &str,
+    ) -> Result<serde_json::Value, String> {
+        self.hydrate_world_if_needed()?;
+        let parsed_cmd: serde_json::Value = serde_json::from_str(command_json)
+            .map_err(|e| format!("invalid world command JSON: {e}"))?;
+        let is_read_only = parsed_cmd.get("tag").and_then(|v| v.as_str()) == Some("getState");
+
+        let raw = self
+            .kernel
+            .step_world_json(actor_player_id, command_json)
+            .map_err(|e| format!("world command FFI error: {e:?}"))?;
+        let resp: serde_json::Value = serde_json::from_str(&raw)
+            .map_err(|e| format!("invalid world command response JSON from Lean: {e}"))?;
+
+        if !is_read_only && resp.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+            let wall_ts_ms = current_wall_ts_ms();
+            self.store
+                .append_world_event(actor_player_id, wall_ts_ms, command_json)
+                .map_err(|e| format!("failed to persist world event: {e}"))?;
+        }
+        Ok(resp)
     }
 
     fn handle_command(&mut self, cmd: BattleCommand) -> ServerEnvelope {
@@ -561,7 +697,7 @@ mod tests {
     use crate::generated::equanimity_wire::{
         BattleOutcomeDto, Element, PlyAction, PlyPhaseDto,
     };
-    use crate::traits::{StoreError, StoredSnapshot};
+    use crate::traits::{StoreError, StoredSnapshot, StoredWorldEvent};
 
     fn sample_snapshot(match_id: u64, seq: u64) -> BattleSnapshotView {
         BattleSnapshotView {
@@ -586,6 +722,7 @@ mod tests {
     #[derive(Default)]
     struct MockStoreState {
         events: Vec<StoredEvent>,
+        world_events: Vec<StoredWorldEvent>,
         snapshots: HashMap<u64, StoredSnapshot>,
         next_seq: HashMap<u64, u64>,
         fail_next_append: bool,
@@ -665,6 +802,28 @@ mod tests {
                 .filter(|ev| ev.match_id == match_id && ev.seq > since_seq)
                 .cloned()
                 .collect())
+        }
+
+        fn append_world_event(
+            &mut self,
+            actor_player_id: u64,
+            wall_ts_ms: u64,
+            command_json: &str,
+        ) -> Result<u64, StoreError> {
+            let mut st = self.state.lock().expect("lock poisoned");
+            let seq = (st.world_events.len() as u64) + 1;
+            st.world_events.push(StoredWorldEvent {
+                seq,
+                actor_player_id,
+                wall_ts_ms,
+                command_json: command_json.to_owned(),
+            });
+            Ok(seq)
+        }
+
+        fn load_world_events(&self) -> Result<Vec<StoredWorldEvent>, StoreError> {
+            let st = self.state.lock().expect("lock poisoned");
+            Ok(st.world_events.clone())
         }
     }
 
@@ -773,6 +932,22 @@ mod tests {
                 view: sample_snapshot(match_id, cmds.len() as u64),
             };
             encode_cbor(&env)
+        }
+
+        fn step_world_json(
+            &self,
+            actor_player_id: u64,
+            _command_json: &str,
+        ) -> Result<String, WireRefusal> {
+            Ok(serde_json::json!({
+                "ok": true,
+                "state": {
+                    "world": { "playerId": actor_player_id, "gameDay": 0, "seq": 0, "fields": [] },
+                    "fieldDetails": {},
+                    "contractsAgents": { "currentPlayerId": actor_player_id, "gameDay": 0, "playerSilo": { "earth": 0, "fire": 0, "wind": 0, "ice": 0 }, "contracts": [], "agents": [] }
+                }
+            })
+            .to_string())
         }
     }
 

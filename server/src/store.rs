@@ -1,8 +1,10 @@
 use std::path::Path;
+use std::sync::Mutex;
 
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 
-use crate::traits::{EventStore, StoreError, StoredEvent, StoredSnapshot};
+use crate::auth::AuthKind;
+use crate::traits::{EventStore, StoreError, StoredEvent, StoredSnapshot, StoredWorldEvent};
 
 const INIT_PRAGMAS_AND_SCHEMA_SQL: &str = "
 PRAGMA journal_mode = WAL;
@@ -25,6 +27,30 @@ CREATE TABLE IF NOT EXISTS snapshots (
     PRIMARY KEY (match_id, seq)
 );
 
+CREATE TABLE IF NOT EXISTS world_events (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    actor_player_id INTEGER NOT NULL,
+    wall_ts_ms INTEGER NOT NULL,
+    command_json TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS players (
+    player_id INTEGER PRIMARY KEY,
+    username TEXT NOT NULL UNIQUE,
+    credential_id TEXT NOT NULL UNIQUE,
+    public_key_spki BLOB NOT NULL,
+    sign_count INTEGER NOT NULL DEFAULT 0,
+    created_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+    token TEXT PRIMARY KEY,
+    player_id INTEGER NOT NULL,
+    username TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS device_tokens (
     player_id INTEGER NOT NULL,
     platform TEXT NOT NULL,
@@ -33,6 +59,253 @@ CREATE TABLE IF NOT EXISTS device_tokens (
     PRIMARY KEY (player_id, token)
 );
 ";
+
+/// Persisted Passkey player identity bound to a P-256 public key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlayerRecord {
+    pub player_id: u64,
+    pub username: String,
+    pub credential_id: String,
+    pub public_key_spki: Vec<u8>,
+    pub sign_count: u32,
+}
+
+/// Persisted bearer session row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionRecord {
+    pub token: String,
+    pub player_id: u64,
+    pub username: String,
+    pub kind: AuthKind,
+}
+
+/// Thread-safe SQLite store for Passkey players and bearer sessions.
+pub struct PasskeyStore {
+    conn: Mutex<Connection>,
+}
+
+impl PasskeyStore {
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, StoreError> {
+        let conn = Connection::open(path).map_err(map_sqlite_err)?;
+        Self::init(conn)
+    }
+
+    pub fn open_in_memory() -> Result<Self, StoreError> {
+        let conn = Connection::open_in_memory().map_err(map_sqlite_err)?;
+        Self::init(conn)
+    }
+
+    fn init(conn: Connection) -> Result<Self, StoreError> {
+        conn.execute_batch(INIT_PRAGMAS_AND_SCHEMA_SQL)
+            .map_err(map_sqlite_err)?;
+        Ok(Self {
+            conn: Mutex::new(conn),
+        })
+    }
+
+    pub fn find_player_by_username(&self, username: &str) -> Result<Option<PlayerRecord>, StoreError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| StoreError::Sqlite("passkey store lock poisoned".to_owned()))?;
+        let row = conn
+            .query_row(
+                "SELECT player_id, username, credential_id, public_key_spki, sign_count
+                 FROM players WHERE LOWER(username) = LOWER(?1)",
+                params![username],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, Vec<u8>>(3)?,
+                        row.get::<_, i64>(4)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(map_sqlite_err)?;
+        row_to_player(row)
+    }
+
+    pub fn find_player_by_credential_id(
+        &self,
+        credential_id: &str,
+    ) -> Result<Option<PlayerRecord>, StoreError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| StoreError::Sqlite("passkey store lock poisoned".to_owned()))?;
+        let row = conn
+            .query_row(
+                "SELECT player_id, username, credential_id, public_key_spki, sign_count
+                 FROM players WHERE credential_id = ?1",
+                params![credential_id],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, Vec<u8>>(3)?,
+                        row.get::<_, i64>(4)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(map_sqlite_err)?;
+        row_to_player(row)
+    }
+
+    /// Inserts a newly registered Passkey player with `player_id >= 3` (preserving 1 & 2 for starter demo players).
+    pub fn create_player(
+        &self,
+        username: &str,
+        credential_id: &str,
+        public_key_spki: &[u8],
+        sign_count: u32,
+        now_ms: u64,
+    ) -> Result<PlayerRecord, StoreError> {
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| StoreError::Sqlite("passkey store lock poisoned".to_owned()))?;
+        let now_sql = to_sql_i64("created_at_ms", now_ms)?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(map_sqlite_err)?;
+
+        let max_id: i64 = tx
+            .query_row("SELECT COALESCE(MAX(player_id), 2) FROM players", [], |row| {
+                row.get(0)
+            })
+            .map_err(map_sqlite_err)?;
+        let next_id_i64 = max_id.max(2).checked_add(1).ok_or_else(|| {
+            StoreError::Sqlite("player_id overflow".to_owned())
+        })?;
+        let player_id = from_sql_u64("players.player_id", next_id_i64)?;
+
+        tx.execute(
+            "INSERT INTO players (player_id, username, credential_id, public_key_spki, sign_count, created_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                next_id_i64,
+                username,
+                credential_id,
+                public_key_spki,
+                i64::from(sign_count),
+                now_sql,
+            ],
+        )
+        .map_err(map_sqlite_err)?;
+
+        tx.commit().map_err(map_sqlite_err)?;
+        Ok(PlayerRecord {
+            player_id,
+            username: username.to_owned(),
+            credential_id: credential_id.to_owned(),
+            public_key_spki: public_key_spki.to_vec(),
+            sign_count,
+        })
+    }
+
+    pub fn update_sign_count(&self, credential_id: &str, sign_count: u32) -> Result<(), StoreError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| StoreError::Sqlite("passkey store lock poisoned".to_owned()))?;
+        conn.execute(
+            "UPDATE players SET sign_count = ?1 WHERE credential_id = ?2",
+            params![i64::from(sign_count), credential_id],
+        )
+        .map_err(map_sqlite_err)?;
+        Ok(())
+    }
+
+    pub fn save_session(
+        &self,
+        token: &str,
+        player_id: u64,
+        username: &str,
+        kind: AuthKind,
+        now_ms: u64,
+    ) -> Result<(), StoreError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| StoreError::Sqlite("passkey store lock poisoned".to_owned()))?;
+        let pid_sql = to_sql_i64("player_id", player_id)?;
+        let now_sql = to_sql_i64("created_at_ms", now_ms)?;
+        let kind_str = match kind {
+            AuthKind::Human => "human",
+            AuthKind::ExternalAgent => "externalAgent",
+        };
+        conn.execute(
+            "INSERT OR REPLACE INTO sessions (token, player_id, username, kind, created_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![token, pid_sql, username, kind_str, now_sql],
+        )
+        .map_err(map_sqlite_err)?;
+        Ok(())
+    }
+
+    pub fn load_sessions(&self) -> Result<Vec<SessionRecord>, StoreError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| StoreError::Sqlite("passkey store lock poisoned".to_owned()))?;
+        let mut stmt = conn
+            .prepare("SELECT token, player_id, username, kind FROM sessions ORDER BY created_at_ms ASC")
+            .map_err(map_sqlite_err)?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            })
+            .map_err(map_sqlite_err)?;
+
+        let mut out = Vec::new();
+        for row in rows {
+            let (token, pid_sql, username, kind_str) = row.map_err(map_sqlite_err)?;
+            let player_id = from_sql_u64("sessions.player_id", pid_sql)?;
+            let kind = match kind_str.as_str() {
+                "externalAgent" => AuthKind::ExternalAgent,
+                _ => AuthKind::Human,
+            };
+            out.push(SessionRecord {
+                token,
+                player_id,
+                username,
+                kind,
+            });
+        }
+        Ok(out)
+    }
+}
+
+fn row_to_player(
+    row: Option<(i64, String, String, Vec<u8>, i64)>,
+) -> Result<Option<PlayerRecord>, StoreError> {
+    match row {
+        None => Ok(None),
+        Some((pid_sql, username, credential_id, public_key_spki, sc_sql)) => {
+            let player_id = from_sql_u64("players.player_id", pid_sql)?;
+            let sign_count = u32::try_from(sc_sql).map_err(|_| {
+                StoreError::CorruptPayload(format!("invalid sign_count in players row: {sc_sql}"))
+            })?;
+            Ok(Some(PlayerRecord {
+                player_id,
+                username,
+                credential_id,
+                public_key_spki,
+                sign_count,
+            }))
+        }
+    }
+}
 
 /// Single-writer SQLite WAL event and snapshot store implementing [`EventStore`].
 pub struct SqliteEventStore {
@@ -210,6 +483,64 @@ impl EventStore for SqliteEventStore {
         }
         Ok(events)
     }
+
+    fn append_world_event(
+        &mut self,
+        actor_player_id: u64,
+        wall_ts_ms: u64,
+        command_json: &str,
+    ) -> Result<u64, StoreError> {
+        let pid_sql = to_sql_i64("actor_player_id", actor_player_id)?;
+        let wall_ts_sql = to_sql_i64("wall_ts_ms", wall_ts_ms)?;
+
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(map_sqlite_err)?;
+
+        tx.execute(
+            "INSERT INTO world_events (actor_player_id, wall_ts_ms, command_json) VALUES (?1, ?2, ?3)",
+            params![pid_sql, wall_ts_sql, command_json],
+        )
+        .map_err(map_sqlite_err)?;
+        let seq_sql = tx.last_insert_rowid();
+        tx.commit().map_err(map_sqlite_err)?;
+        from_sql_u64("world_events.seq", seq_sql)
+    }
+
+    fn load_world_events(&self) -> Result<Vec<StoredWorldEvent>, StoreError> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT seq, actor_player_id, wall_ts_ms, command_json
+                 FROM world_events
+                 ORDER BY seq ASC",
+            )
+            .map_err(map_sqlite_err)?;
+
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            })
+            .map_err(map_sqlite_err)?;
+
+        let mut out = Vec::new();
+        for row in rows {
+            let (seq_sql, pid_sql, ts_sql, command_json) = row.map_err(map_sqlite_err)?;
+            out.push(StoredWorldEvent {
+                seq: from_sql_u64("world_events.seq", seq_sql)?,
+                actor_player_id: from_sql_u64("world_events.actor_player_id", pid_sql)?,
+                wall_ts_ms: from_sql_u64("world_events.wall_ts_ms", ts_sql)?,
+                command_json,
+            });
+        }
+        Ok(out)
+    }
 }
 
 fn map_sqlite_err(err: rusqlite::Error) -> StoreError {
@@ -312,7 +643,13 @@ mod tests {
                 .expect("save m2 snap 1");
             assert_eq!(store.append_event(2, 2002, b"m2-e2").expect("m2 e2"), 2);
 
-            // Drop store without explicit checkpoint to exercise WAL recovery on reopen.
+            // World event persistence
+            assert_eq!(
+                store
+                    .append_world_event(1, 3001, r#"{"tag":"advanceDay"}"#)
+                    .expect("world e1"),
+                1
+            );
         }
 
         let mut reopened = SqliteEventStore::open(&db_path).expect("reopen WAL store");
@@ -365,6 +702,17 @@ mod tests {
             .load_events_since(1, 3)
             .expect("m1 events after 3")
             .is_empty());
+
+        // World events survived reopen
+        assert_eq!(
+            reopened.load_world_events().expect("load world events"),
+            vec![StoredWorldEvent {
+                seq: 1,
+                actor_player_id: 1,
+                wall_ts_ms: 3001,
+                command_json: r#"{"tag":"advanceDay"}"#.to_owned(),
+            }]
+        );
 
         // Match 2 sequence isolation after reopen
         assert_eq!(reopened.latest_seq(2).expect("m2 latest seq"), 2);
@@ -454,6 +802,29 @@ mod tests {
             .expect("query device token");
         assert_eq!(platform, "ios");
         assert_eq!(updated_at_ms, 5000);
+    }
+
+    #[test]
+    fn passkey_store_allocates_ids_from_3_and_persists_sessions() {
+        let pstore = PasskeyStore::open_in_memory().expect("open passkey store");
+        let p = pstore
+            .create_player("alice", "cred-1", &[1, 2, 3, 4], 0, 1000)
+            .expect("create player");
+        assert_eq!(p.player_id, 3);
+        assert_eq!(
+            pstore
+                .find_player_by_username("ALICE")
+                .expect("find by username")
+                .map(|r| r.player_id),
+            Some(3)
+        );
+        pstore
+            .save_session("tok-abc", 3, "alice", AuthKind::Human, 1001)
+            .expect("save session");
+        let sessions = pstore.load_sessions().expect("load sessions");
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].token, "tok-abc");
+        assert_eq!(sessions[0].player_id, 3);
     }
 
     #[test]

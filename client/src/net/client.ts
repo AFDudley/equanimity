@@ -33,7 +33,7 @@ function buildSocketUrl(url: string, authToken: string | undefined): string {
 
 export class EquanimityNetClient implements BattleNetClient {
   private readonly store = new NetStore(INITIAL_NET_STORE_STATE);
-  private readonly authToken: string | undefined;
+  private authToken: string | undefined;
   private readonly WebSocketImpl: typeof WebSocket;
   private readonly initialBackoffMs: number;
   private readonly maxBackoffMs: number;
@@ -54,6 +54,10 @@ export class EquanimityNetClient implements BattleNetClient {
     this.initialBackoffMs = options.initialBackoffMs ?? DEFAULT_INITIAL_BACKOFF_MS;
     this.maxBackoffMs = options.maxBackoffMs ?? DEFAULT_MAX_BACKOFF_MS;
     this.onDecodeError = options.onDecodeError;
+  }
+
+  setAuthToken(token: string | undefined): void {
+    this.authToken = token;
   }
 
   connect(url: string, matchId: number): void {

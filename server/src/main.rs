@@ -5,10 +5,10 @@ use tower_http::services::ServeDir;
 
 use equanimity_server::actor::SingleThreadBattleActor;
 use equanimity_server::agents::{AgentMode, AgentStatus, AgentSupervisor, HostedAgentSpec};
-use equanimity_server::auth::{AuthKind, AuthRegistry, RateLimiter};
+use equanimity_server::auth::{AuthKind, AuthRegistry, PasskeyManager, RateLimiter};
 use equanimity_server::ffi::LeanFfiBridge;
 use equanimity_server::http::{build_router, AppState};
-use equanimity_server::store::SqliteEventStore;
+use equanimity_server::store::{PasskeyStore, SqliteEventStore};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -21,16 +21,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .parse()?;
 
     let store = SqliteEventStore::open(&db_path)?;
+    let passkey_store = Arc::new(PasskeyStore::open(&db_path)?);
     let actor = SingleThreadBattleActor::spawn_default(store, LeanFfiBridge)
         .map_err(|e| format!("failed booting Lean actor: {:?}", e.0))?;
 
     let mut auth_reg = AuthRegistry::new();
-    if let Ok(token) = std::env::var("EQUANIMITY_DEV_TOKEN") {
-        let _ = auth_reg.register(token, 1, AuthKind::Human);
+    // Hydrate persisted Passkey bearer sessions from SQLite WAL.
+    for sess in passkey_store.load_sessions()? {
+        auth_reg.register_live(sess.token, sess.player_id, sess.kind, sess.username);
     }
-    if let Ok(token) = std::env::var("EQUANIMITY_DEV_P2_TOKEN") {
-        let _ = auth_reg.register(token, 2, AuthKind::Human);
-    }
+    // Preserve dev tokens seamlessly alongside Passkey sessions.
+    let dev_p1 = std::env::var("EQUANIMITY_DEV_TOKEN").unwrap_or_else(|_| "dev-p1".to_string());
+    let _ = auth_reg.register(dev_p1, 1, AuthKind::Human);
+    let dev_p2 = std::env::var("EQUANIMITY_DEV_P2_TOKEN").unwrap_or_else(|_| "dev-p2".to_string());
+    let _ = auth_reg.register(dev_p2, 2, AuthKind::Human);
 
     if std::env::var("EQUANIMITY_DEV_BOT").ok().as_deref() == Some("1") {
         let supervisor = AgentSupervisor::new(actor.clone());
@@ -52,6 +56,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let state = AppState {
         actor,
         auth: Arc::new(auth_reg),
+        passkeys: Arc::new(PasskeyManager::new(passkey_store)),
         rate_limiter: Arc::new(RateLimiter::new(120)),
     };
 

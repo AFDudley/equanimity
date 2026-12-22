@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use equanimity_server::actor::{ActorHandle, SingleThreadBattleActor};
 use equanimity_server::agents::{AgentMode, AgentStatus, AgentSupervisor, HostedAgentSpec};
-use equanimity_server::auth::{AuthKind, AuthRegistry, RateLimiter};
+use equanimity_server::auth::{AuthKind, AuthRegistry, PasskeyManager, RateLimiter};
 use equanimity_server::ffi::LeanFfiBridge;
 use equanimity_server::generated::equanimity_wire::{
     BattleCommand, BattleOutcomeDto, BattleSnapshotView, HexDto, PlyAction, ServerEnvelope,
@@ -67,6 +67,7 @@ async fn spawn_http_server(actor: ActorHandle) -> (SocketAddr, JoinHandle<()>) {
     let state = AppState {
         actor,
         auth: Arc::new(auth),
+        passkeys: Arc::new(PasskeyManager::in_memory()),
         rate_limiter: Arc::new(RateLimiter::new(50)),
     };
 
@@ -614,4 +615,235 @@ async fn e2e_lean_bot_suggestion_bow_kites_and_wild_nescient_mountable() {
         min_enemy_dist >= 5,
         "Bow bot must maintain ranged band (>= 5) and never walk into melee distance 1 (got dist={min_enemy_dist})"
     );
+}
+
+#[tokio::test]
+async fn real_lean_ffi_world_stronghold_transmuter_and_passkey_auth_e2e() {
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use base64::Engine;
+    use p256::ecdsa::signature::Signer;
+    use p256::ecdsa::{DerSignature, SigningKey, VerifyingKey};
+    use p256::pkcs8::EncodePublicKey;
+    use sha2::{Digest, Sha256};
+
+    let tmp = TempDbDir::new("world-e2e");
+    let db_path = tmp.db_path();
+    let actor = spawn_real_actor(&db_path);
+    let (addr, server_task) = spawn_http_server(actor).await;
+
+    // 1. GET /api/world/state as Player 1
+    let (status, body) = send_http_request(
+        addr,
+        "GET",
+        "/api/world/state",
+        Some("Bearer e2e-human-token"),
+        "",
+    )
+    .await;
+    assert_eq!(status, 200, "GET /api/world/state failed: {body}");
+    let initial: serde_json::Value = serde_json::from_str(&body).expect("world state JSON");
+    assert_eq!(initial["ok"], true);
+    let fields = initial["state"]["world"]["fields"]
+        .as_array()
+        .expect("fields array");
+    assert_eq!(fields.len(), 16, "4 quadrants x 4 fields = 16 fields");
+    assert_eq!(initial["state"]["fieldDetails"]["1"]["tileCount"], 217);
+    let weapons_before = initial["state"]["fieldDetails"]["1"]["armoryWeapons"]
+        .as_array()
+        .expect("armoryWeapons")
+        .len();
+    let earth_before = initial["state"]["fieldDetails"]["1"]["silo"]["earth"]
+        .as_u64()
+        .expect("silo earth");
+    let day_before = initial["state"]["world"]["gameDay"]
+        .as_u64()
+        .expect("gameDay");
+
+    // Verify 3-tier visibility projection is active
+    assert_eq!(fields[0]["detail"], "fullDetail");
+    assert!(
+        fields.iter().any(|f| f["detail"] == "adjacentDetail"),
+        "must have adjacentDetail fields"
+    );
+    assert!(
+        fields.iter().any(|f| f["detail"] == "existence"),
+        "must have existence-only distant fields"
+    );
+
+    // 2. Forge a weapon on Field #1 via Lean's proved Stronghold.forgeWeapon + Transmuter.transmute
+    let forge_cmd = serde_json::json!({
+        "tag": "forgeWeapon",
+        "fieldId": 1,
+        "kind": "sword",
+        "primary": "earth",
+        "need": { "earth": 20, "fire": 10, "wind": 0, "ice": 0 }
+    })
+    .to_string();
+    let (forge_status, forge_body) = send_http_request(
+        addr,
+        "POST",
+        "/api/world/command",
+        Some("Bearer e2e-human-token"),
+        &forge_cmd,
+    )
+    .await;
+    assert_eq!(forge_status, 200, "forgeWeapon failed: {forge_body}");
+    let after_forge: serde_json::Value = serde_json::from_str(&forge_body).expect("forge JSON");
+    assert_eq!(after_forge["ok"], true);
+    let weapons_after = after_forge["state"]["fieldDetails"]["1"]["armoryWeapons"]
+        .as_array()
+        .expect("armoryWeapons")
+        .len();
+    let earth_after = after_forge["state"]["fieldDetails"]["1"]["silo"]["earth"]
+        .as_u64()
+        .expect("silo earth after forge");
+    assert_eq!(weapons_after, weapons_before + 1);
+    assert_eq!(earth_after, earth_before - 20);
+
+    // 3. Advance Day via Lean's proved World.Step.stepWorld
+    let (adv_status, adv_body) = send_http_request(
+        addr,
+        "POST",
+        "/api/world/command",
+        Some("Bearer e2e-human-token"),
+        r#"{"tag":"advanceDay"}"#,
+    )
+    .await;
+    assert_eq!(adv_status, 200, "advanceDay failed: {adv_body}");
+    let after_adv: serde_json::Value = serde_json::from_str(&adv_body).expect("advanceDay JSON");
+    assert_eq!(after_adv["state"]["world"]["gameDay"], day_before + 1);
+
+    // 4. WebAuthn P-256 Passkey Registration + Login over live HTTP
+    let signing_key = SigningKey::random(&mut rand::rngs::OsRng);
+    let verifying_key = VerifyingKey::from(&signing_key);
+    let spki_der = verifying_key
+        .to_public_key_der()
+        .expect("SPKI DER encode");
+
+    let (reg_opt_status, reg_opt_body) = send_http_request(
+        addr,
+        "POST",
+        "/api/auth/register/options",
+        None,
+        r#"{"username":"passkey_hero"}"#,
+    )
+    .await;
+    assert_eq!(reg_opt_status, 200, "register/options failed: {reg_opt_body}");
+    let reg_opts: serde_json::Value = serde_json::from_str(&reg_opt_body).expect("reg opts JSON");
+    let reg_challenge = reg_opts["challenge"].as_str().expect("challenge");
+    let rp_id = reg_opts["rp"]["id"].as_str().expect("rp.id");
+
+    let reg_client_data = serde_json::to_vec(&serde_json::json!({
+        "type": "webauthn.create",
+        "challenge": reg_challenge,
+        "origin": format!("http://{rp_id}")
+    }))
+    .expect("clientData");
+    let mut reg_auth_data = Vec::new();
+    reg_auth_data.extend_from_slice(&Sha256::digest(rp_id.as_bytes()));
+    reg_auth_data.push(0x01);
+    reg_auth_data.extend_from_slice(&1u32.to_be_bytes());
+
+    let reg_verify_payload = serde_json::json!({
+        "username": "passkey_hero",
+        "credentialId": "cred-e2e-p256",
+        "clientDataJSON": URL_SAFE_NO_PAD.encode(&reg_client_data),
+        "authenticatorData": URL_SAFE_NO_PAD.encode(&reg_auth_data),
+        "publicKeySpki": URL_SAFE_NO_PAD.encode(spki_der.as_bytes()),
+    })
+    .to_string();
+    let (reg_ver_status, reg_ver_body) = send_http_request(
+        addr,
+        "POST",
+        "/api/auth/register/verify",
+        None,
+        &reg_verify_payload,
+    )
+    .await;
+    assert_eq!(reg_ver_status, 200, "register/verify failed: {reg_ver_body}");
+    let reg_sess: serde_json::Value = serde_json::from_str(&reg_ver_body).expect("reg sess JSON");
+    let passkey_token = reg_sess["token"].as_str().expect("token");
+    let passkey_pid = reg_sess["playerId"].as_u64().expect("playerId");
+    assert!(passkey_pid >= 3);
+
+    // Newly minted Passkey bearer token works IMMEDIATELY on /api/auth/me and /api/world/state!
+    let auth_header = format!("Bearer {passkey_token}");
+    let (me_status, me_body) =
+        send_http_request(addr, "GET", "/api/auth/me", Some(&auth_header), "").await;
+    assert_eq!(me_status, 200, "/api/auth/me failed: {me_body}");
+    let me_json: serde_json::Value = serde_json::from_str(&me_body).expect("me JSON");
+    assert_eq!(me_json["username"], "passkey_hero");
+    assert_eq!(me_json["playerId"], passkey_pid);
+
+    let (pk_world_status, pk_world_body) =
+        send_http_request(addr, "GET", "/api/world/state", Some(&auth_header), "").await;
+    assert_eq!(pk_world_status, 200, "passkey world/state failed: {pk_world_body}");
+    let pk_world: serde_json::Value = serde_json::from_str(&pk_world_body).expect("pk world JSON");
+    assert_eq!(pk_world["state"]["world"]["playerId"], passkey_pid);
+    assert!(
+        !pk_world["state"]["fieldDetails"]
+            .as_object()
+            .expect("fieldDetails")
+            .is_empty(),
+        "new Passkey player should automatically receive a starter stronghold"
+    );
+
+    // 5. Login via P-256 ECDSA signature assertion
+    let (login_opt_status, login_opt_body) = send_http_request(
+        addr,
+        "POST",
+        "/api/auth/login/options",
+        None,
+        r#"{"username":"passkey_hero"}"#,
+    )
+    .await;
+    assert_eq!(login_opt_status, 200, "login/options failed: {login_opt_body}");
+    let login_opts: serde_json::Value =
+        serde_json::from_str(&login_opt_body).expect("login opts JSON");
+    let login_challenge = login_opts["challenge"].as_str().expect("login challenge");
+    let login_client_data = serde_json::to_vec(&serde_json::json!({
+        "type": "webauthn.get",
+        "challenge": login_challenge,
+        "origin": format!("http://{rp_id}")
+    }))
+    .expect("login clientData");
+    let mut login_auth_data = Vec::new();
+    login_auth_data.extend_from_slice(&Sha256::digest(rp_id.as_bytes()));
+    login_auth_data.push(0x01);
+    login_auth_data.extend_from_slice(&2u32.to_be_bytes());
+    let mut signed_payload = login_auth_data.clone();
+    signed_payload.extend_from_slice(&Sha256::digest(&login_client_data));
+    let der_sig: DerSignature = signing_key.sign(&signed_payload);
+
+    let login_verify_payload = serde_json::json!({
+        "credentialId": "cred-e2e-p256",
+        "clientDataJSON": URL_SAFE_NO_PAD.encode(&login_client_data),
+        "authenticatorData": URL_SAFE_NO_PAD.encode(&login_auth_data),
+        "signature": URL_SAFE_NO_PAD.encode(der_sig.as_bytes()),
+    })
+    .to_string();
+    let (login_ver_status, login_ver_body) = send_http_request(
+        addr,
+        "POST",
+        "/api/auth/login/verify",
+        None,
+        &login_verify_payload,
+    )
+    .await;
+    assert_eq!(login_ver_status, 200, "login/verify failed: {login_ver_body}");
+    let login_sess: serde_json::Value =
+        serde_json::from_str(&login_ver_body).expect("login sess JSON");
+    assert_eq!(login_sess["ok"], true);
+    assert_eq!(login_sess["playerId"], passkey_pid);
+
+    // 6. Verify world_events were persisted in SQLite WAL
+    let store = SqliteEventStore::open(&db_path).expect("reopen SQLite WAL");
+    let world_events = store.load_world_events().expect("load world_events");
+    assert!(
+        world_events.len() >= 3,
+        "expected >= 3 persisted world events (forge, advanceDay, claimStarterStronghold), got {}",
+        world_events.len()
+    );
+
+    server_task.abort();
 }

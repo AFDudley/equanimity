@@ -288,6 +288,21 @@ mod tests {
         fn subscribe(&self) -> broadcast::Receiver<ServerEnvelope> {
             self.events_tx.subscribe()
         }
+
+        async fn query_world_state(
+            &self,
+            _actor_player_id: u64,
+        ) -> Result<serde_json::Value, String> {
+            Ok(serde_json::json!({ "ok": true }))
+        }
+
+        async fn submit_world_command(
+            &self,
+            _actor_player_id: u64,
+            _command_json: String,
+        ) -> Result<serde_json::Value, String> {
+            Ok(serde_json::json!({ "ok": true }))
+        }
     }
 
     #[tokio::test]

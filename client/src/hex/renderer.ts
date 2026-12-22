@@ -874,7 +874,7 @@ export class WebGLHexSurface implements BattleHexSurface {
   private readonly host: HTMLElement;
   private readonly canvas: HTMLCanvasElement;
   private readonly gl: WebGL2RenderingContext;
-  private readonly localPlayerId: number;
+  private localPlayerId: number;
   private readonly baseAssetUrl: string;
 
   private readonly hexProg: WebGLProgram;
@@ -1292,6 +1292,10 @@ export class WebGLHexSurface implements BattleHexSurface {
       this.shakeDurationMs = Math.max(60, durationMs);
       this.shakeIntensity = intensity;
     }
+  }
+
+  setLocalPlayerId(playerId: number): void {
+    this.localPlayerId = playerId;
   }
 
   setCameraPreset(preset: CameraPreset): void {

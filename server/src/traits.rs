@@ -20,6 +20,15 @@ pub struct StoredSnapshot {
     pub state_cbor: Vec<u8>,
 }
 
+/// Persisted world command log row in SQLite WAL.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredWorldEvent {
+    pub seq: u64,
+    pub actor_player_id: u64,
+    pub wall_ts_ms: u64,
+    pub command_json: String,
+}
+
 /// Typed storage failure surfaced by the imperative SQLite shell.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StoreError {
@@ -65,6 +74,15 @@ pub trait EventStore: Send + 'static {
         match_id: u64,
         since_seq: u64,
     ) -> Result<Vec<StoredEvent>, StoreError>;
+
+    fn append_world_event(
+        &mut self,
+        actor_player_id: u64,
+        wall_ts_ms: u64,
+        command_json: &str,
+    ) -> Result<u64, StoreError>;
+
+    fn load_world_events(&self) -> Result<Vec<StoredWorldEvent>, StoreError>;
 }
 
 /// Pure Lean C-ABI kernel executor abstraction (implemented by `ffi.rs` over `libequanimity.so`).
@@ -74,6 +92,12 @@ pub trait LeanKernelBridge: Send + 'static {
     fn step_battle_cbor(&self, command_cbor: &[u8]) -> Result<Vec<u8>, WireRefusal>;
 
     fn replay_battle_cbor(&self, commands_cbor: &[u8]) -> Result<Vec<u8>, WireRefusal>;
+
+    fn step_world_json(
+        &self,
+        actor_player_id: u64,
+        command_json: &str,
+    ) -> Result<String, WireRefusal>;
 }
 
 /// Async command handle into the single-threaded Lean actor.
@@ -92,4 +116,15 @@ pub trait BattleActorHandle: Clone + Send + Sync + 'static {
     ) -> impl std::future::Future<Output = Option<BattleSnapshotView>> + Send;
 
     fn subscribe(&self) -> broadcast::Receiver<ServerEnvelope>;
+
+    fn query_world_state(
+        &self,
+        actor_player_id: u64,
+    ) -> impl std::future::Future<Output = Result<serde_json::Value, String>> + Send;
+
+    fn submit_world_command(
+        &self,
+        actor_player_id: u64,
+        command_json: String,
+    ) -> impl std::future::Future<Output = Result<serde_json::Value, String>> + Send;
 }
