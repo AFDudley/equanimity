@@ -443,3 +443,175 @@ async fn e2e_preview_matches_actual_wand_aoe_execution_without_mutation() {
         );
     }
 }
+
+#[tokio::test]
+async fn e2e_lean_bot_suggestion_bow_kites_and_wild_nescient_mountable() {
+    let temp = TempDbDir::new("lean-bot-bow-kite");
+    let actor = spawn_real_actor(&temp.db_path());
+
+    // Initial sync for match 104: verify Wild Nescient (#5) is spawned at (0, -2, 2).
+    let init = expect_snapshot(
+        actor
+            .submit_command(BattleCommand::SyncSince {
+                match_id: 104,
+                since_seq: 0,
+            })
+            .await,
+        "initial sync for bot kiting test",
+    );
+    let wild = init
+        .units
+        .iter()
+        .find(|u| u.id == 5)
+        .expect("default demo battle must contain Wild Nescient #5");
+    assert_eq!(wild.owner, 0);
+    assert_eq!(wild.pos, HexDto { x: 0, y: -2, z: 2 });
+
+    // Unit #1 passes twice -> Unit #2 (Fire Wand, within 4 of Wild Nescient) becomes active.
+    let u1 = init.action_queue[0];
+    for _ in 0..2 {
+        expect_snapshot(
+            actor
+                .submit_command(BattleCommand::SubmitAction {
+                    match_id: 104,
+                    actor: u1,
+                    action: PlyAction::Pass,
+                })
+                .await,
+            "unit #1 pass",
+        );
+    }
+
+    let u2_turn = actor.latest_snapshot(104).await.expect("unit #2 snapshot");
+    let u2 = u2_turn.action_queue[0];
+    assert_eq!(u2, 2, "unit #2 Fire Wand should act second");
+    assert!(
+        u2_turn.legal_mounts.contains(&HexDto { x: 0, y: -2, z: 2 }),
+        "Fire Wand at distance 4 from Wild Nescient must see legalMounts containing (0, -2, 2)"
+    );
+
+    // Unit #2 mounts the Wild Nescient at (0, -2, 2), then passes its second action,
+    // advancing to Unit #4 (Ice Bow, owner=2) with no wild Nescient left to mount.
+    let after_mount = expect_snapshot(
+        actor
+            .submit_command(BattleCommand::SubmitAction {
+                match_id: 104,
+                actor: u2,
+                action: PlyAction::Mount {
+                    nescient_hex: HexDto { x: 0, y: -2, z: 2 },
+                },
+            })
+            .await,
+        "unit #2 mounts wild nescient",
+    );
+    let mounted_id = after_mount.action_queue[0];
+    assert_eq!(mounted_id, 5, "mounted unit takes mount id #5 for second action");
+    expect_snapshot(
+        actor
+            .submit_command(BattleCommand::SubmitAction {
+                match_id: 104,
+                actor: mounted_id,
+                action: PlyAction::Pass,
+            })
+            .await,
+        "mounted unit #5 passes second action",
+    );
+
+    // Advance queue until Unit #4 (Ice Bow, owner=2) is active (resetting passStreak via a legal move if needed).
+    let mut bow_turn = actor.latest_snapshot(104).await.expect("post-mount snapshot");
+    for _ in 0..12 {
+        let active = bow_turn.action_queue[0];
+        if active == 4 {
+            break;
+        }
+        let act = if bow_turn.pass_streak >= 4 && !bow_turn.legal_moves.is_empty() {
+            PlyAction::Move {
+                dest: bow_turn.legal_moves[0].clone(),
+            }
+        } else {
+            PlyAction::Pass
+        };
+        bow_turn = expect_snapshot(
+            actor
+                .submit_command(BattleCommand::SubmitAction {
+                    match_id: 104,
+                    actor: active,
+                    action: act,
+                })
+                .await,
+            "advance queue to unit #4 Ice Bow",
+        );
+    }
+    let bow_id = bow_turn.action_queue[0];
+    assert_eq!(bow_id, 4, "unit #4 Ice Bow should be active");
+
+    // Direct read-only SuggestBotAction via Lean FFI must NOT mutate seq.
+    let seq_before = bow_turn.seq;
+    let suggestion_env = actor
+        .submit_command(BattleCommand::SuggestBotAction {
+            match_id: 104,
+            actor: bow_id,
+        })
+        .await;
+    let suggested_action = match suggestion_env {
+        ServerEnvelope::BotSuggestion { actor, action } => {
+            assert_eq!(actor, bow_id);
+            action
+        }
+        other => panic!("expected ServerEnvelope::BotSuggestion, got {other:?}"),
+    };
+    let still_before = actor.latest_snapshot(104).await.expect("unchanged snapshot");
+    assert_eq!(
+        still_before.seq, seq_before,
+        "SuggestBotAction must be read-only and never mutate battle seq"
+    );
+    assert!(
+        !matches!(suggested_action, PlyAction::Pass),
+        "Bow bot should take a productive action (bow volley/kite), not pass"
+    );
+
+    // Drive BOTH actions of Ice Bow's ply via AgentSupervisor (backed by Lean's SuggestBotAction).
+    let supervisor = AgentSupervisor::new(actor.clone());
+    supervisor
+        .register_agent(HostedAgentSpec {
+            agent_id: 2,
+            owner_player_id: 2,
+            name: "lean-bow-bot".to_string(),
+            mode: AgentMode::Hosted {
+                stone_fee_per_day: 0,
+            },
+            status: AgentStatus::Running,
+        })
+        .expect("register defender bot");
+
+    assert_eq!(supervisor.step_hosted_for_snapshot(&bow_turn).await, 1);
+    let mid_ply = actor.latest_snapshot(104).await.expect("mid-ply snapshot");
+    assert_eq!(mid_ply.seq, seq_before + 1);
+
+    assert_eq!(supervisor.step_hosted_for_snapshot(&mid_ply).await, 1);
+    let after_ply = actor.latest_snapshot(104).await.expect("post-ply snapshot");
+    assert_eq!(after_ply.seq, seq_before + 2);
+
+    // Unconditionally verify Ice Bow NEVER walked into melee distance 1 and stays in Bow range (>= 5)!
+    let bow_after = after_ply
+        .units
+        .iter()
+        .find(|u| u.id == bow_id)
+        .expect("Ice Bow must remain on the field after its ply");
+    let min_enemy_dist = after_ply
+        .units
+        .iter()
+        .filter(|u| u.side != bow_after.side)
+        .map(|e| {
+            let dx = (i32::from(bow_after.pos.x) - i32::from(e.pos.x)).abs();
+            let dy = (i32::from(bow_after.pos.y) - i32::from(e.pos.y)).abs();
+            let dz = (i32::from(bow_after.pos.z) - i32::from(e.pos.z)).abs();
+            (dx + dy + dz) / 2
+        })
+        .min()
+        .unwrap_or(99);
+    assert!(
+        min_enemy_dist >= 5,
+        "Bow bot must maintain ranged band (>= 5) and never walk into melee distance 1 (got dist={min_enemy_dist})"
+    );
+}

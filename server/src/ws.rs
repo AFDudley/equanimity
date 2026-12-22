@@ -62,6 +62,7 @@ pub async fn handle_ws<A: BattleActorHandle>(
                             }
                             BattleCommand::SubmitAction { .. }
                             | BattleCommand::PreviewAction { .. }
+                            | BattleCommand::SuggestBotAction { .. }
                             | BattleCommand::SyncSince { .. }
                             | BattleCommand::TickTimeout { .. } => {
                                 if let Err(reason) =

@@ -228,6 +228,10 @@ export class EquanimityNetClient implements BattleNetClient {
       return;
     }
 
+    if (decoded.value.tag === "botSuggestion") {
+      return;
+    }
+
     const prev = this.store.getState();
     const next = applyServerEnvelope(prev, decoded.value);
     this.store.setState(next);

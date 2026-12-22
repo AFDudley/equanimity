@@ -10,13 +10,12 @@ import type {
   TileView,
   WeaponKind,
 } from "../generated/equanimity_wire";
-import { getActiveUnitId } from "../ui/preview";
+import { getActiveUnitId, resolveBowTargetClick } from "../ui/preview";
 import {
   HEX_RADIUS,
   MAX_STONE_WEIGHT,
   directionStep,
   directionToHex,
-  hexDistance,
   hexKey,
   hexToPixel,
   nescientFootprintHexes,
@@ -33,12 +32,6 @@ export interface WebGLHexSurfaceOptions {
   readonly container: HTMLElement;
   readonly localPlayerId?: number;
   readonly baseAssetUrl?: string;
-}
-
-interface PendingPreview {
-  readonly hexKey: string;
-  readonly hex: HexDto;
-  readonly action: PlyAction;
 }
 
 interface LoadedMesh {
@@ -335,6 +328,14 @@ void main() {
       float innerFill = 1.0 - smoothstep(0.65, 0.85, dHex);
       vec3 lockGold = vec3(1.00, 0.82, 0.22);
       color = mix(color, lockGold, outerLock * 0.98 + innerFill * 0.26);
+    }
+
+    // AUTHORITATIVE LEGAL MOUNT (bit4 = 16): emerald-gold outer frame/halo on mountable Wild Nescients!
+    if ((hBits & 16) != 0) {
+      float mountOuter = smoothstep(0.84, 0.92, dHex);
+      float mountInner = 1.0 - smoothstep(0.62, 0.84, dHex);
+      vec3 emeraldGold = mix(vec3(0.20, 0.98, 0.62), vec3(1.00, 0.84, 0.24), 0.45);
+      color = mix(color, emeraldGold, mountOuter * 0.98 + mountInner * 0.24);
     }
 
     // LIVE ATTACK IMPACT BLAST ZONE (bit3 = 8): EVERY tile that WILL BE HIT by the previewed/hovered attack!
@@ -919,6 +920,7 @@ export class WebGLHexSurface implements BattleHexSurface {
     attack: new Map(),
     sextant: new Map(),
   };
+  private readonly mountHexes = new Map<string, HexDto>();
   private readonly impactHexes = new Map<string, HexDto>();
   private impactOrdered: readonly HexDto[] = [];
 
@@ -926,11 +928,13 @@ export class WebGLHexSurface implements BattleHexSurface {
   private snapshot: BattleSnapshotView | null = null;
   private selectedUnitId: number | null = null;
   private hoveredKey: string | null = null;
-  private aimTargetHex: HexDto | null = null;
-  private pendingPreview: PendingPreview | null = null;
+  private aimTargetHexes: readonly HexDto[] = [];
+  private pendingAction: PlyAction | null = null;
+  private readonly pendingHexKeys = new Set<string>();
   private instanceDirty = true;
 
-  // Camera & Sun State (locked HD defaults)
+  // Camera & Sun State (locked HD defaults; fixed camera by default so taps never spin the board)
+  private cameraLocked = true;
   private pitch = 33;
   private targetPitch = 33;
   private yaw = 4;
@@ -938,6 +942,11 @@ export class WebGLHexSurface implements BattleHexSurface {
   private sunAzim = 148;
   private sunElev = 22;
   private retroMode: RetroMode = "hd";
+
+  // Camera micro-shake state (real damage hits & KOs only — never on 0 · TILE SHIELD)
+  private shakeStartMs = 0;
+  private shakeDurationMs = 0;
+  private shakeIntensity = 0;
 
   private lastVP: Float32Array | null = null;
   private lastEye: [number, number, number] = [0, 24, 34];
@@ -973,7 +982,7 @@ export class WebGLHexSurface implements BattleHexSurface {
     this.canvas.style.height = "100%";
     this.canvas.style.touchAction = "none";
     this.canvas.style.userSelect = "none";
-    this.canvas.style.cursor = "grab";
+    this.canvas.style.cursor = this.cameraLocked ? "default" : "grab";
     this.host.appendChild(this.canvas);
 
     const gl = this.canvas.getContext("webgl2", { antialias: true, alpha: false });
@@ -1114,7 +1123,7 @@ export class WebGLHexSurface implements BattleHexSurface {
         this.downX = this.lastX = e.clientX;
         this.downY = this.lastY = e.clientY;
         this.lastPinchDist = null;
-        this.canvas.style.cursor = "grabbing";
+        this.canvas.style.cursor = this.cameraLocked ? "default" : "grabbing";
       } else {
         // 2+ active pointers: enter pinch-to-zoom and lock dragged=true so lifting never clicks a hex
         this.pointerDown = true;
@@ -1144,10 +1153,10 @@ export class WebGLHexSurface implements BattleHexSurface {
           const dx = e.clientX - this.lastX;
           const dy = e.clientY - this.lastY;
           const dragThreshold = e.pointerType === "touch" ? 9 : 6;
-          if (Math.hypot(e.clientX - this.downX, e.clientY - this.downY) > dragThreshold) {
+          if (!this.cameraLocked && Math.hypot(e.clientX - this.downX, e.clientY - this.downY) > dragThreshold) {
             this.dragged = true;
           }
-          if (this.dragged) {
+          if (!this.cameraLocked && this.dragged) {
             this.yaw = ((this.yaw - dx * 0.42 + 180) % 360 + 360) % 360 - 180;
             this.pitch = Math.max(14, Math.min(90, this.pitch + dy * 0.34));
             this.targetPitch = this.pitch;
@@ -1215,7 +1224,7 @@ export class WebGLHexSurface implements BattleHexSurface {
       this.pointerDown = false;
       this.dragged = false;
       this.lastPinchDist = null;
-      this.canvas.style.cursor = "grab";
+      this.canvas.style.cursor = this.cameraLocked ? "default" : "grab";
 
       if (!cancelled && !wasDragged) {
         if (e.target !== this.canvas) {
@@ -1263,6 +1272,26 @@ export class WebGLHexSurface implements BattleHexSurface {
 
     void this.preloadAllMeshes();
     this.rafId = requestAnimationFrame(this.loop);
+  }
+
+  setCameraLocked(locked: boolean): void {
+    this.cameraLocked = locked;
+    if (!this.pointerDown) {
+      this.canvas.style.cursor = locked ? "default" : "grab";
+    }
+  }
+
+  triggerCameraShake(intensity = 0.45, durationMs = 240): void {
+    const now = performance.now();
+    const remaining =
+      this.shakeDurationMs > 0
+        ? Math.max(0, 1 - (now - this.shakeStartMs) / this.shakeDurationMs) * this.shakeIntensity
+        : 0;
+    if (intensity >= remaining) {
+      this.shakeStartMs = now;
+      this.shakeDurationMs = Math.max(60, durationMs);
+      this.shakeIntensity = intensity;
+    }
   }
 
   setCameraPreset(preset: CameraPreset): void {
@@ -1324,8 +1353,8 @@ export class WebGLHexSurface implements BattleHexSurface {
     const [tx, tz] = hexWorldXZ(targetHex);
     const dx = tx - anim.wx, dz = tz - anim.wz;
     const len = Math.hypot(dx, dz) || 1;
-    anim.offX += (dx / len) * 0.55;
-    anim.offZ += (dz / len) * 0.55;
+    anim.offX += (dx / len) * 0.85;
+    anim.offZ += (dz / len) * 0.85;
     anim.facingRad = Math.atan2(dx, dz);
   }
 
@@ -1390,39 +1419,53 @@ export class WebGLHexSurface implements BattleHexSurface {
     };
 
     if (ev.tag === "bowVolley") {
-      const o = getPos(ev.origin, 1.55);
-      for (const tgt of ev.targets) {
-        const d = getPos(tgt, 1.05);
+      const o = getPos(ev.origin, 1.65);
+      ev.targets.forEach((tgt, idx) => {
+        const d = getPos(tgt, 1.10);
         const pts: [number, number, number][] = [];
-        for (let i = 0; i <= 20; i++) {
-          const t = i / 20;
-          const arcH = Math.sin(t * Math.PI) * 2.8;
+        for (let i = 0; i <= 22; i++) {
+          const t = i / 22;
+          const arcH = Math.sin(t * Math.PI) * 3.85;
           pts.push([o[0] + (d[0] - o[0]) * t, o[1] + (d[1] - o[1]) * t + arcH, o[2] + (d[2] - o[2]) * t]);
         }
-        this.activeVfx.push({ kind: "arc", points: pts, color: [0.22, 0.96, 1.0], startMs: now, durationMs: 680, width: 0.22 });
-        this.activeVfx.push({ kind: "ring", points: [getPos(tgt, 0.45)], color: [0.35, 0.96, 1.0], startMs: now + 180, durationMs: 480 });
-      }
+        const stagger = idx * 75;
+        this.activeVfx.push({ kind: "arc", points: pts, color: [0.18, 0.96, 1.0], startMs: now + stagger, durationMs: 780, width: 0.30 });
+        this.activeVfx.push({ kind: "ring", points: [getPos(tgt, 0.45)], color: [0.22, 0.96, 1.0], startMs: now + 200 + stagger, durationMs: 560 });
+        this.activeVfx.push({ kind: "ring", points: [getPos(tgt, 0.85)], color: [0.95, 0.99, 1.0], startMs: now + 280 + stagger, durationMs: 460 });
+      });
     } else if (ev.tag === "wandSurge") {
-      const pts = [getPos(ev.origin, 1.45), ...ev.line.map((h) => getPos(h, 1.10))];
       const col = ev.isHeal ? [0.22, 1.0, 0.56] as const : ELEM_RGB[ev.element];
-      this.activeVfx.push({ kind: "beam", points: pts, color: col, startMs: now, durationMs: 660, width: 0.28 });
-      const last = ev.line[ev.line.length - 1];
-      if (last !== undefined) {
-        this.activeVfx.push({ kind: "ring", points: [getPos(last, 0.45)], color: col, startMs: now + 100, durationMs: 520 });
+      const linePts = ev.line.map((h) => getPos(h, 1.15));
+      if (linePts.length >= 2) {
+        const midPt = linePts[Math.floor(linePts.length / 2)]!;
+        this.activeVfx.push({ kind: "beam", points: [getPos(ev.origin, 1.50), midPt], color: col, startMs: now, durationMs: 700, width: 0.38 });
+        this.activeVfx.push({ kind: "beam", points: linePts, color: col, startMs: now + 40, durationMs: 760, width: 0.44 });
+      } else {
+        const pts = [getPos(ev.origin, 1.50), ...linePts];
+        this.activeVfx.push({ kind: "beam", points: pts, color: col, startMs: now, durationMs: 760, width: 0.44 });
       }
+      ev.line.forEach((h, idx) => {
+        this.activeVfx.push({ kind: "ring", points: [getPos(h, 0.48)], color: col, startMs: now + 90 + idx * 40, durationMs: 540 });
+      });
     } else if (ev.tag === "swordStrike") {
-      const c = getPos(ev.target, 1.20);
+      const c = getPos(ev.target, 1.25);
       const pts: [number, number, number][] = [];
-      for (let i = 0; i <= 14; i++) {
-        const a = -1.1 + (i / 14) * 2.2;
-        pts.push([c[0] + Math.cos(a) * 1.25, c[1] + (i / 14 - 0.5) * 1.35, c[2] + Math.sin(a) * 1.25]);
+      for (let i = 0; i <= 16; i++) {
+        const a = -1.35 + (i / 16) * 2.7;
+        pts.push([c[0] + Math.cos(a) * 1.55, c[1] + (i / 16 - 0.5) * 1.65, c[2] + Math.sin(a) * 1.55]);
       }
-      this.activeVfx.push({ kind: "slash", points: pts, color: [1.0, 0.30, 0.56], startMs: now, durationMs: 460, width: 0.26 });
-      this.activeVfx.push({ kind: "ring", points: [getPos(ev.target, 0.35)], color: [1.0, 0.78, 0.28], startMs: now, durationMs: 420 });
+      this.activeVfx.push({ kind: "slash", points: pts, color: [1.0, 0.20, 0.46], startMs: now, durationMs: 560, width: 0.42 });
+      this.activeVfx.push({ kind: "ring", points: [getPos(ev.target, 0.36)], color: [1.0, 0.80, 0.26], startMs: now, durationMs: 520 });
+      this.activeVfx.push({ kind: "ring", points: [getPos(ev.target, 0.78)], color: [1.0, 0.28, 0.54], startMs: now + 100, durationMs: 480 });
     } else if (ev.tag === "gloveEmber") {
       const col = ELEM_RGB[ev.element];
-      this.activeVfx.push({ kind: "ring", points: [getPos(ev.target, 0.35)], color: col, startMs: now, durationMs: 560 });
-      this.activeVfx.push({ kind: "ring", points: [getPos(ev.target, 0.95)], color: [1.0, 0.95, 0.85], startMs: now + 110, durationMs: 520 });
+      const o = getPos(ev.origin, 1.35);
+      const d = getPos(ev.target, 1.05);
+      const mid: [number, number, number] = [(o[0] + d[0]) * 0.5, Math.max(o[1], d[1]) + 0.9, (o[2] + d[2]) * 0.5];
+      this.activeVfx.push({ kind: "arc", points: [o, mid, d], color: col, startMs: now, durationMs: 420, width: 0.26 });
+      this.activeVfx.push({ kind: "ring", points: [getPos(ev.target, 0.35)], color: col, startMs: now, durationMs: 720 });
+      this.activeVfx.push({ kind: "ring", points: [getPos(ev.target, 0.90)], color: [1.0, 0.94, 0.78], startMs: now + 110, durationMs: 720 });
+      this.activeVfx.push({ kind: "ring", points: [getPos(ev.target, 1.45)], color: col, startMs: now + 220, durationMs: 720 });
     } else if (ev.tag === "nescientMove" || ev.tag === "stoneShatter") {
       const h = ev.tag === "nescientMove" ? ev.to : ev.hex;
       const col = ev.tag === "nescientMove" ? [0.14, 0.85, 1.0] as const : ELEM_RGB[ev.element];
@@ -1434,7 +1477,7 @@ export class WebGLHexSurface implements BattleHexSurface {
     if (this.destroyed) return;
     const prevMatch = this.snapshot?.matchId;
     this.snapshot = snapshot;
-    this.pendingPreview = null;
+    this.setPendingAction(null);
 
     if (prevMatch !== undefined && prevMatch !== snapshot.matchId) {
       this.selectedUnitId = null;
@@ -1478,8 +1521,28 @@ export class WebGLHexSurface implements BattleHexSurface {
   }
 
   setAimTargetHex(hex: HexDto | null): void {
+    this.setAimTargetHexes(hex !== null ? [hex] : []);
+  }
+
+  setAimTargetHexes(hexes: readonly HexDto[]): void {
     if (this.destroyed) return;
-    this.aimTargetHex = hex;
+    this.aimTargetHexes = hexes;
+  }
+
+  setMountHexes(hexes: readonly HexDto[]): void {
+    if (this.destroyed) return;
+    this.mountHexes.clear();
+    for (const h of hexes) {
+      this.mountHexes.set(hexKey(h), h);
+    }
+    if (
+      this.pendingAction !== null &&
+      this.pendingAction.tag === "mount" &&
+      !this.mountHexes.has(hexKey(this.pendingAction.nescientHex))
+    ) {
+      this.setPendingAction(null);
+    }
+    this.instanceDirty = true;
   }
 
   setHighlightedHexes(hexes: readonly HexDto[], kind: HighlightKind): void {
@@ -1489,13 +1552,19 @@ export class WebGLHexSurface implements BattleHexSurface {
     for (const h of hexes) {
       bucket.set(hexKey(h), h);
     }
-    if (this.pendingPreview !== null) {
-      const stillValid =
-        this.highlights.move.has(this.pendingPreview.hexKey) ||
-        this.highlights.attack.has(this.pendingPreview.hexKey) ||
-        this.highlights.sextant.has(this.pendingPreview.hexKey);
-      if (!stillValid) {
-        this.pendingPreview = null;
+    if (this.pendingAction !== null) {
+      if (kind === "move" && this.pendingAction.tag === "move") {
+        if (!this.highlights.move.has(hexKey(this.pendingAction.dest))) {
+          this.setPendingAction(null);
+        }
+      } else if (kind === "attack" && this.pendingAction.tag === "targetSingle") {
+        if (!this.highlights.attack.has(hexKey(this.pendingAction.target))) {
+          this.setPendingAction(null);
+        }
+      } else if (kind === "attack" && this.pendingAction.tag === "targetBow") {
+        if (this.pendingAction.targets.some((t) => !this.highlights.attack.has(hexKey(t)))) {
+          this.setPendingAction(null);
+        }
       }
     }
     this.instanceDirty = true;
@@ -1525,9 +1594,33 @@ export class WebGLHexSurface implements BattleHexSurface {
     this.canvas.remove();
   }
 
-  previewActionOnHex(hex: HexDto, action: PlyAction): void {
-    this.pendingPreview = { hexKey: hexKey(hex), hex, action };
+  setPendingAction(action: PlyAction | null): void {
+    this.pendingAction = action;
+    this.pendingHexKeys.clear();
+    if (action !== null) {
+      if (action.tag === "move") {
+        this.pendingHexKeys.add(hexKey(action.dest));
+      } else if (action.tag === "targetSingle") {
+        this.pendingHexKeys.add(hexKey(action.target));
+      } else if (action.tag === "targetBow") {
+        for (const h of action.targets) {
+          this.pendingHexKeys.add(hexKey(h));
+        }
+      } else if (action.tag === "mount") {
+        this.pendingHexKeys.add(hexKey(action.nescientHex));
+        const u = this.unitAtHex.get(hexKey(action.nescientHex));
+        if (u !== undefined && u.kind === "wildNescient") {
+          for (const fh of nescientFootprintHexes(u.pos, u.facing)) {
+            this.pendingHexKeys.add(hexKey(fh));
+          }
+        }
+      }
+    }
     this.instanceDirty = true;
+  }
+
+  previewActionOnHex(_hex: HexDto, action: PlyAction): void {
+    this.setPendingAction(action);
   }
 
   private emit(ev: HexInteractionEvent): void {
@@ -1536,15 +1629,6 @@ export class WebGLHexSurface implements BattleHexSurface {
 
   private handleHexClick(hex: HexDto): void {
     const key = hexKey(hex);
-
-    if (this.pendingPreview !== null && this.pendingPreview.hexKey === key) {
-      const act = this.pendingPreview.action;
-      this.pendingPreview = null;
-      this.instanceDirty = true;
-      this.emit({ tag: "confirmAction", action: act });
-      return;
-    }
-
     const inAttack = this.highlights.attack.has(key);
     const inMove = this.highlights.move.has(key);
     const activeId = getActiveUnitId(this.snapshot);
@@ -1552,41 +1636,76 @@ export class WebGLHexSurface implements BattleHexSurface {
     const occupant = this.unitAtHex.get(key);
 
     if (inAttack) {
-      let action: PlyAction = { tag: "targetSingle", target: hex };
       if (activeUnit !== undefined && activeUnit.weapon === "bow") {
         const dir: Direction = directionToHex(activeUnit.pos, hex) ?? "north";
-        action = { tag: "targetBow", dir, targets: [hex] };
+        const decision = resolveBowTargetClick(this.pendingAction, hex, dir);
+        if (decision.kind === "confirm") {
+          this.setPendingAction(null);
+          this.emit({ tag: "confirmAction", action: decision.action });
+        } else {
+          this.setPendingAction(decision.action);
+          this.emit({ tag: "previewAction", action: decision.action });
+        }
+        return;
       }
-      this.pendingPreview = { hexKey: key, hex, action };
-      this.instanceDirty = true;
+      if (
+        this.pendingAction !== null &&
+        this.pendingAction.tag === "targetSingle" &&
+        hexKey(this.pendingAction.target) === key
+      ) {
+        const act = this.pendingAction;
+        this.setPendingAction(null);
+        this.emit({ tag: "confirmAction", action: act });
+        return;
+      }
+      const action: PlyAction = { tag: "targetSingle", target: hex };
+      this.setPendingAction(action);
       this.emit({ tag: "previewAction", action });
       return;
     }
 
-    // Mounting an adjacent wild Nescient when a Scient is active
-    if (
-      activeUnit !== undefined &&
-      activeUnit.kind === "scient" &&
-      occupant !== undefined &&
-      occupant.kind === "wildNescient" &&
-      nescientFootprintHexes(occupant.pos, occupant.facing).some((h) => hexDistance(activeUnit.pos, h) === 1)
-    ) {
-      const action: PlyAction = { tag: "mount", nescientHex: occupant.pos };
-      this.pendingPreview = { hexKey: key, hex, action };
-      this.instanceDirty = true;
+    // Authoritative Wild Nescient mounting via snapshot.legalMounts
+    const mountHex =
+      this.mountHexes.get(key) ??
+      (occupant !== undefined && occupant.kind === "wildNescient"
+        ? this.mountHexes.get(hexKey(occupant.pos))
+        : undefined);
+    if (mountHex !== undefined) {
+      const mountKey = hexKey(mountHex);
+      if (
+        this.pendingAction !== null &&
+        this.pendingAction.tag === "mount" &&
+        hexKey(this.pendingAction.nescientHex) === mountKey
+      ) {
+        const act = this.pendingAction;
+        this.setPendingAction(null);
+        this.emit({ tag: "confirmAction", action: act });
+        return;
+      }
+      const action: PlyAction = { tag: "mount", nescientHex: mountHex };
+      this.setPendingAction(action);
       this.emit({ tag: "previewAction", action });
       return;
     }
 
     if (inMove && occupant === undefined) {
+      if (
+        this.pendingAction !== null &&
+        this.pendingAction.tag === "move" &&
+        hexKey(this.pendingAction.dest) === key
+      ) {
+        const act = this.pendingAction;
+        this.setPendingAction(null);
+        this.emit({ tag: "confirmAction", action: act });
+        return;
+      }
       const action: PlyAction = { tag: "move", dest: hex };
-      this.pendingPreview = { hexKey: key, hex, action };
-      this.instanceDirty = true;
+      this.setPendingAction(action);
       this.emit({ tag: "previewAction", action });
       return;
     }
 
-    this.pendingPreview = null;
+    this.setPendingAction(null);
     if (occupant !== undefined) {
       this.selectedUnitId = occupant.id;
       this.emit({ tag: "selectUnit", unitId: occupant.id });
@@ -1648,7 +1767,8 @@ export class WebGLHexSurface implements BattleHexSurface {
             if (tHit > 0) {
               const hitY = p0[1] + rdy * tHit;
               if (hitY >= baseY && hitY <= maxY) {
-                const isLegalTgt = this.highlights.attack.has(hexKey(u.pos));
+                const uKey = hexKey(u.pos);
+                const isLegalTgt = this.highlights.attack.has(uKey) || this.mountHexes.has(uKey);
                 if (isLegalTgt && tHit < bestTargetT) {
                   bestTargetT = tHit;
                   bestTargetHex = u.pos;
@@ -1678,7 +1798,8 @@ export class WebGLHexSurface implements BattleHexSurface {
       const lz = Math.abs(hz - cz);
       const dHex = Math.max(lx, 0.5 * lx + 0.8660254 * lz) / 0.8660254;
       if (dHex <= 0.98) {
-        if (this.highlights.attack.has(hexKey(tile.pos)) && t < bestTargetT) {
+        const tk = hexKey(tile.pos);
+        if ((this.highlights.attack.has(tk) || this.mountHexes.has(tk)) && t < bestTargetT) {
           bestTargetT = t;
           bestTargetHex = tile.pos;
         }
@@ -1734,15 +1855,19 @@ export class WebGLHexSurface implements BattleHexSurface {
       comp[i * 4 + 3] = tile.comp.ice / 255;
 
       const u = this.unitAtHex.get(k);
-      const isPending = this.pendingPreview !== null && this.pendingPreview.hexKey === k;
+      const isPending = this.pendingHexKeys.has(k);
       const isSelected = u !== undefined && (u.id === this.selectedUnitId || u.id === activeUnitId);
       const isHovered = this.hoveredKey === k;
+      const isMountable =
+        this.mountHexes.has(k) ||
+        (u !== undefined && u.kind === "wildNescient" && this.mountHexes.has(hexKey(u.pos)));
 
       const hl =
         (this.highlights.move.has(k) ? 1 : 0) |
         (this.highlights.attack.has(k) ? 2 : 0) |
         (this.highlights.sextant.has(k) ? 4 : 0) |
-        (this.impactHexes.has(k) ? 8 : 0);
+        (this.impactHexes.has(k) ? 8 : 0) |
+        (isMountable ? 16 : 0);
 
       let teamRel = 0;
       if (u !== undefined) {
@@ -1922,17 +2047,37 @@ export class WebGLHexSurface implements BattleHexSurface {
     gl.clearColor(0.02, 0.022, 0.032, 1.0);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
+    let shakeX = 0;
+    let shakeY = 0;
+    let shakeZ = 0;
+    if (this.shakeDurationMs > 0) {
+      const elapsed = ts - this.shakeStartMs;
+      if (elapsed >= 0 && elapsed < this.shakeDurationMs) {
+        const env = Math.pow(1 - elapsed / this.shakeDurationMs, 1.8) * this.shakeIntensity;
+        const tShake = elapsed * 0.065;
+        shakeX = Math.sin(tShake * 2.3) * env;
+        shakeY = Math.cos(tShake * 3.1) * env * 0.65;
+        shakeZ = Math.sin(tShake * 1.9 + 1.1) * env;
+      } else if (elapsed >= this.shakeDurationMs) {
+        this.shakeDurationMs = 0;
+        this.shakeIntensity = 0;
+      }
+    }
+
     const pitchRad = (Math.min(89.6, Math.max(12, this.pitch)) * Math.PI) / 180;
     const effYaw = this.retroMode.startsWith("snes_") ? Math.round(this.yaw / 30) * 30 : this.yaw;
     const yawRad = (effYaw * Math.PI) / 180;
     const dist = 54 / this.zoom;
     const eye: [number, number, number] = [
-      dist * Math.cos(pitchRad) * Math.sin(yawRad),
-      dist * Math.sin(pitchRad),
-      dist * Math.cos(pitchRad) * Math.cos(yawRad),
+      dist * Math.cos(pitchRad) * Math.sin(yawRad) + shakeX,
+      dist * Math.sin(pitchRad) + shakeY,
+      dist * Math.cos(pitchRad) * Math.cos(yawRad) + shakeZ,
     ];
     this.lastEye = eye;
-    const vp = mul4(perspective((32 * Math.PI) / 180, rw / Math.max(1, rh), 0.5, 220), lookAt(eye, [0, 0.6, 0], [0, 1, 0]));
+    const vp = mul4(
+      perspective((32 * Math.PI) / 180, rw / Math.max(1, rh), 0.5, 220),
+      lookAt(eye, [shakeX * 0.65, 0.6 + shakeY * 0.65, shakeZ * 0.65], [0, 1, 0]),
+    );
     this.lastVP = vp;
 
     const sun = this.computeSunRig();
@@ -2173,12 +2318,19 @@ export class WebGLHexSurface implements BattleHexSurface {
 
   private renderTargetReticles(nowMs: number, vp: Float32Array): void {
     const hasTargets = this.highlights.attack.size > 0;
+    const hasMounts = this.mountHexes.size > 0;
     const hasImpact = this.impactOrdered.length > 0;
-    const hasPreviewTarget =
-      this.pendingPreview !== null &&
-      (this.pendingPreview.action.tag === "targetSingle" || this.pendingPreview.action.tag === "targetBow");
-    const aimHex = this.aimTargetHex ?? (hasPreviewTarget && this.pendingPreview !== null ? this.pendingPreview.hex : null);
-    if (!hasTargets && aimHex === null && !hasImpact) return;
+    const aimTargets: readonly HexDto[] =
+      this.aimTargetHexes.length > 0
+        ? this.aimTargetHexes
+        : this.pendingAction !== null && this.pendingAction.tag === "targetSingle"
+          ? [this.pendingAction.target]
+          : this.pendingAction !== null && this.pendingAction.tag === "targetBow"
+            ? this.pendingAction.targets
+            : this.pendingAction !== null && this.pendingAction.tag === "mount"
+              ? [this.pendingAction.nescientHex]
+              : [];
+    if (!hasTargets && !hasMounts && aimTargets.length === 0 && !hasImpact) return;
 
     const gl = this.gl;
     gl.useProgram(this.vfxProg);
@@ -2189,7 +2341,7 @@ export class WebGLHexSurface implements BattleHexSurface {
     gl.depthMask(false);
 
     const pulse = 0.65 + 0.35 * Math.sin(nowMs * 0.008);
-    // Draw blazing floating gold lock-on halo around every targetable enemy!
+    // Draw blazing floating gold lock-on halo around every targetable unit!
     for (const h of this.highlights.attack.values()) {
       const [wx, wz] = hexWorldXZ(h);
       const t = this.tileByKey.get(hexKey(h));
@@ -2209,48 +2361,117 @@ export class WebGLHexSurface implements BattleHexSurface {
       gl.drawArrays(gl.LINE_STRIP, 0, segs + 1);
     }
 
-    // Draw live 3D aiming arc from active unit to hovered or previewed attack target!
-    if (aimHex !== null && this.snapshot !== null) {
-      const activeId = getActiveUnitId(this.snapshot);
-      const actor = activeId !== null ? this.unitById.get(activeId) : undefined;
-      if (actor !== undefined) {
-        const [ox, oz] = hexWorldXZ(actor.pos);
-        const ot = this.tileByKey.get(hexKey(actor.pos));
-        const oy = (ot !== undefined ? tileHeightFromComp(ot.comp) : 0.6) + 1.45;
+    // Draw emerald-gold floating mount halo around every mountable Wild Nescient!
+    for (const mh of this.mountHexes.values()) {
+      const mUnit = this.unitAtHex.get(hexKey(mh));
+      let cx = 0;
+      let cz = 0;
+      let cy = 0.6;
+      if (mUnit !== undefined && mUnit.kind === "wildNescient") {
+        const fp = nescientFootprintHexes(mUnit.pos, mUnit.facing);
+        let maxH = 0.2;
+        for (const fh of fp) {
+          const [fx, fz] = hexWorldXZ(fh);
+          cx += fx;
+          cz += fz;
+          const ft = this.tileByKey.get(hexKey(fh));
+          const th = ft !== undefined ? tileHeightFromComp(ft.comp) : 0.4;
+          if (th > maxH) maxH = th;
+        }
+        const cnt = Math.max(1, fp.length);
+        cx /= cnt;
+        cz /= cnt;
+        cy = maxH + 1.25;
+      } else {
+        [cx, cz] = hexWorldXZ(mh);
+        const t = this.tileByKey.get(hexKey(mh));
+        cy = (t !== undefined ? tileHeightFromComp(t.comp) : 0.6) + 1.25;
+      }
+      const r = 1.62 + 0.14 * pulse;
+      const segs = 28;
+      const arr = new Float32Array((segs + 1) * 3);
+      for (let s = 0; s <= segs; s++) {
+        const a = (s / segs) * Math.PI * 2;
+        arr[s * 3 + 0] = cx + Math.cos(a) * r;
+        arr[s * 3 + 1] = cy;
+        arr[s * 3 + 2] = cz + Math.sin(a) * r;
+      }
+      gl.uniform4f(this.vfxLoc["color"]!, 0.35, 0.96, 0.56, 0.85 * pulse);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.vfxBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, arr, gl.DYNAMIC_DRAW);
+      gl.drawArrays(gl.LINE_STRIP, 0, segs + 1);
+    }
+
+    // Draw live 3D aiming arcs from active unit to ALL hovered or previewed targets (including Bow 1-4 volleys!)
+    const activeId = getActiveUnitId(this.snapshot);
+    const actor = activeId !== null ? this.unitById.get(activeId) : undefined;
+    if (aimTargets.length > 0 && actor !== undefined) {
+      const [ox, oz] = hexWorldXZ(actor.pos);
+      const ot = this.tileByKey.get(hexKey(actor.pos));
+      const oy = (ot !== undefined ? tileHeightFromComp(ot.comp) : 0.6) + 1.45;
+      const arcBoost = actor.weapon === "bow" ? 2.6 : 1.8;
+      const isMountAim = this.pendingAction?.tag === "mount" && this.aimTargetHexes.length === 0;
+      for (const aimHex of aimTargets) {
         const [dx, dz] = hexWorldXZ(aimHex);
         const dt = this.tileByKey.get(hexKey(aimHex));
         const dy = (dt !== undefined ? tileHeightFromComp(dt.comp) : 0.6) + 1.15;
-        const steps = 18;
+        const steps = 20;
         const arr = new Float32Array((steps + 1) * 3);
         for (let i = 0; i <= steps; i++) {
           const u = i / steps;
           arr[i * 3 + 0] = ox + (dx - ox) * u;
-          arr[i * 3 + 1] = oy + (dy - oy) * u + Math.sin(u * Math.PI) * 1.8;
+          arr[i * 3 + 1] = oy + (dy - oy) * u + Math.sin(u * Math.PI) * arcBoost;
           arr[i * 3 + 2] = oz + (dz - oz) * u;
         }
-        gl.uniform4f(this.vfxLoc["color"]!, 0.22, 1.0, 0.56, 0.95);
+        if (isMountAim) {
+          gl.uniform4f(this.vfxLoc["color"]!, 0.60, 0.98, 0.44, 0.95);
+        } else {
+          gl.uniform4f(this.vfxLoc["color"]!, 0.22, 1.0, 0.56, 0.95);
+        }
         gl.bindBuffer(gl.ARRAY_BUFFER, this.vfxBuf);
         gl.bufferData(gl.ARRAY_BUFFER, arr, gl.DYNAMIC_DRAW);
         gl.drawArrays(gl.LINE_STRIP, 0, steps + 1);
       }
     }
 
-    // Draw live 3D cross-sectional impact wave line across all hexes that WILL BE HIT (e.g., Wand sextantLine!)
+    // Draw live 3D cross-sectional impact wave line for Wand sextantLine (contiguous hexes),
+    // or individual impact lock rings when Bow multi-target preview hits multiple distinct tiles.
     if (this.impactOrdered.length >= 2) {
-      const arr = new Float32Array(this.impactOrdered.length * 3);
-      for (let i = 0; i < this.impactOrdered.length; i++) {
-        const ih = this.impactOrdered[i]!;
-        const [ix, iz] = hexWorldXZ(ih);
-        const it = this.tileByKey.get(hexKey(ih));
-        const iy = (it !== undefined ? tileHeightFromComp(it.comp) : 0.6) + 0.62;
-        arr[i * 3 + 0] = ix;
-        arr[i * 3 + 1] = iy;
-        arr[i * 3 + 2] = iz;
+      if (actor?.weapon === "bow") {
+        for (const ih of this.impactOrdered) {
+          const [ix, iz] = hexWorldXZ(ih);
+          const it = this.tileByKey.get(hexKey(ih));
+          const iy = (it !== undefined ? tileHeightFromComp(it.comp) : 0.6) + 0.72;
+          const segs = 20;
+          const r = 0.86 + 0.10 * pulse;
+          const arr = new Float32Array((segs + 1) * 3);
+          for (let s = 0; s <= segs; s++) {
+            const a = (s / segs) * Math.PI * 2;
+            arr[s * 3 + 0] = ix + Math.cos(a) * r;
+            arr[s * 3 + 1] = iy;
+            arr[s * 3 + 2] = iz + Math.sin(a) * r;
+          }
+          gl.uniform4f(this.vfxLoc["color"]!, 1.0, 0.22, 0.54, 0.92 * pulse);
+          gl.bindBuffer(gl.ARRAY_BUFFER, this.vfxBuf);
+          gl.bufferData(gl.ARRAY_BUFFER, arr, gl.DYNAMIC_DRAW);
+          gl.drawArrays(gl.LINE_STRIP, 0, segs + 1);
+        }
+      } else {
+        const arr = new Float32Array(this.impactOrdered.length * 3);
+        for (let i = 0; i < this.impactOrdered.length; i++) {
+          const ih = this.impactOrdered[i]!;
+          const [ix, iz] = hexWorldXZ(ih);
+          const it = this.tileByKey.get(hexKey(ih));
+          const iy = (it !== undefined ? tileHeightFromComp(it.comp) : 0.6) + 0.62;
+          arr[i * 3 + 0] = ix;
+          arr[i * 3 + 1] = iy;
+          arr[i * 3 + 2] = iz;
+        }
+        gl.uniform4f(this.vfxLoc["color"]!, 1.0, 0.22, 0.54, 0.92 * pulse);
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.vfxBuf);
+        gl.bufferData(gl.ARRAY_BUFFER, arr, gl.DYNAMIC_DRAW);
+        gl.drawArrays(gl.LINE_STRIP, 0, this.impactOrdered.length);
       }
-      gl.uniform4f(this.vfxLoc["color"]!, 1.0, 0.22, 0.54, 0.92 * pulse);
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.vfxBuf);
-      gl.bufferData(gl.ARRAY_BUFFER, arr, gl.DYNAMIC_DRAW);
-      gl.drawArrays(gl.LINE_STRIP, 0, this.impactOrdered.length);
     }
 
     gl.depthMask(true);

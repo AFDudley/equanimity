@@ -242,7 +242,10 @@ where
                 }
                 Err(err) => ServerEnvelope::Refusal { err },
             },
-            BattleCommand::PreviewAction { match_id, .. } => self.preview_readonly(match_id, &cmd),
+            BattleCommand::PreviewAction { match_id, .. }
+            | BattleCommand::SuggestBotAction { match_id, .. } => {
+                self.readonly_query(match_id, &cmd)
+            }
             BattleCommand::SubmitAction { match_id, .. }
             | BattleCommand::TickTimeout { match_id, .. } => self.step_and_commit(match_id, &cmd),
         }
@@ -286,7 +289,9 @@ where
             match env {
                 ServerEnvelope::Snapshot { view } => last_view = Some(view),
                 ServerEnvelope::Refusal { err } => return Err(err),
-                ServerEnvelope::HandshakeOk { .. } | ServerEnvelope::ActionPreview { .. } => {}
+                ServerEnvelope::HandshakeOk { .. }
+                | ServerEnvelope::ActionPreview { .. }
+                | ServerEnvelope::BotSuggestion { .. } => {}
             }
         }
         if let Some(view) = last_view {
@@ -296,7 +301,7 @@ where
         Ok(())
     }
 
-    fn preview_readonly(&mut self, match_id: u64, cmd: &BattleCommand) -> ServerEnvelope {
+    fn readonly_query(&mut self, match_id: u64, cmd: &BattleCommand) -> ServerEnvelope {
         if let Err(err) = self.hydrate_kernel_for_match(match_id) {
             return ServerEnvelope::Refusal { err };
         }
@@ -463,7 +468,9 @@ where
                 Ok(view)
             }
             ServerEnvelope::Refusal { err } => Err(err),
-            ServerEnvelope::HandshakeOk { .. } | ServerEnvelope::ActionPreview { .. } => {
+            ServerEnvelope::HandshakeOk { .. }
+            | ServerEnvelope::ActionPreview { .. }
+            | ServerEnvelope::BotSuggestion { .. } => {
                 Err(WireRefusal::InvalidCommand {
                     reason: "unexpected non-snapshot response from replay_battle_cbor".to_string(),
                 })
@@ -569,8 +576,10 @@ mod tests {
             action_queue: vec![1, 2],
             units: Vec::new(),
             tiles: Vec::new(),
+            dots: Vec::new(),
             legal_moves: Vec::new(),
             legal_targets: Vec::new(),
+            legal_mounts: Vec::new(),
         }
     }
 
@@ -713,6 +722,13 @@ mod tests {
                         affected_hexes: Vec::new(),
                         impacts: Vec::new(),
                     },
+                };
+                return encode_cbor(&env);
+            }
+            if let BattleCommand::SuggestBotAction { actor, .. } = cmd {
+                let env = ServerEnvelope::BotSuggestion {
+                    actor,
+                    action: PlyAction::Pass,
                 };
                 return encode_cbor(&env);
             }
@@ -1035,6 +1051,32 @@ mod tests {
             })
             .await;
         assert!(matches!(env, ServerEnvelope::ActionPreview { .. }));
+        assert!(store.state.lock().expect("lock").events.is_empty());
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn suggest_bot_action_never_persists_or_broadcasts() {
+        let store = MockStore::default();
+        let kernel = MockKernel::new(true);
+        let handle = SingleThreadBattleActor::spawn_default(store.clone(), kernel)
+            .map_err(|e| e.0)
+            .expect("actor spawns");
+        let mut rx = handle.subscribe();
+
+        let env = handle
+            .submit_command(BattleCommand::SuggestBotAction {
+                match_id: 78,
+                actor: 1,
+            })
+            .await;
+        assert_eq!(
+            env,
+            ServerEnvelope::BotSuggestion {
+                actor: 1,
+                action: PlyAction::Pass,
+            }
+        );
         assert!(store.state.lock().expect("lock").events.is_empty());
         assert!(rx.try_recv().is_err());
     }

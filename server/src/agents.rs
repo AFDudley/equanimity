@@ -6,23 +6,12 @@ use tokio::task::JoinHandle;
 
 use crate::auth::{AuthContext, AuthKind, AuthRegistry};
 use crate::generated::equanimity_wire::{
-    BattleCommand, BattleOutcomeDto, BattleSnapshotView, Direction, HexDto, PlyAction,
-    PlyPhaseDto, ServerEnvelope, WeaponKind,
+    BattleCommand, BattleOutcomeDto, BattleSnapshotView, PlyPhaseDto, ServerEnvelope,
 };
 use crate::traits::BattleActorHandle;
 
 /// Default maximum number of hosted commands an agent may emit before pausing.
 pub const DEFAULT_AGENT_STEP_BUDGET: usize = 256;
-
-/// Cube-coordinate deltas for the 6 adjacent hex tiles.
-const HEX_NEIGHBORS: [(i16, i16, i16); 6] = [
-    (1, -1, 0),
-    (1, 0, -1),
-    (0, 1, -1),
-    (-1, 1, 0),
-    (-1, 0, 1),
-    (0, -1, 1),
-];
 
 /// Closed execution mode for a registered player agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,149 +67,6 @@ impl std::fmt::Display for AgentError {
 
 impl std::error::Error for AgentError {}
 
-/// Decision policy invoked for `Running` `AgentMode::Hosted` agents.
-pub trait AgentPolicy: Send + Sync + 'static {
-    fn choose_action(&self, actor_unit_id: u64, snapshot: &BattleSnapshotView)
-        -> Option<PlyAction>;
-}
-
-/// Deterministic starter/fallback hosted policy.
-///
-/// Moves one step toward the nearest living enemy unit on an unoccupied hex,
-/// or passes safely when already adjacent, blocked, or no enemy exists.
-/// Zero RNG and zero panicking paths.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct DefaultDefensivePolicy;
-
-impl AgentPolicy for DefaultDefensivePolicy {
-    fn choose_action(
-        &self,
-        actor_unit_id: u64,
-        snapshot: &BattleSnapshotView,
-    ) -> Option<PlyAction> {
-        let actor = snapshot
-            .units
-            .iter()
-            .find(|u| u.id == actor_unit_id && u.hp > 0)?;
-
-        let nearest_enemy = snapshot
-            .units
-            .iter()
-            .filter(|u| u.id != actor.id && u.hp > 0 && u.side != actor.side)
-            .min_by_key(|u| (hex_distance(&actor.pos, &u.pos), u.id));
-
-        // Prefer a Lean-validated attack target when available.
-        if let Some(target) = snapshot.legal_targets.first().cloned() {
-            if actor.weapon == WeaponKind::Bow {
-                if let Some(dir) = direction_toward(&actor.pos, &target) {
-                    return Some(PlyAction::TargetBow {
-                        dir,
-                        targets: vec![target],
-                    });
-                }
-            } else {
-                return Some(PlyAction::TargetSingle { target });
-            }
-        }
-
-        let Some(enemy) = nearest_enemy else {
-            return Some(PlyAction::Pass);
-        };
-
-        let current_dist = hex_distance(&actor.pos, &enemy.pos);
-        if current_dist <= 1 {
-            return Some(PlyAction::Pass);
-        }
-
-        // Cannot move twice in the same ply.
-        if matches!(
-            &snapshot.phase,
-            PlyPhaseDto::SecondAction { unit_id, first_kind }
-                if *unit_id == actor.id && first_kind == "moved"
-        ) {
-            return Some(PlyAction::Pass);
-        }
-
-        // If Lean provided authoritative legal moves, pick the move closest to the nearest enemy.
-        if !snapshot.legal_moves.is_empty() {
-            let best_move = snapshot
-                .legal_moves
-                .iter()
-                .cloned()
-                .filter(|pos| hex_distance(pos, &enemy.pos) < current_dist)
-                .min_by_key(|pos| (hex_distance(pos, &enemy.pos), pos.x, pos.y, pos.z));
-            return match best_move {
-                Some(dest) => Some(PlyAction::Move { dest }),
-                None => Some(PlyAction::Pass),
-            };
-        }
-
-        let restrict_to_tiles = !snapshot.tiles.is_empty();
-        let best_step = HEX_NEIGHBORS
-            .iter()
-            .filter_map(|(dx, dy, dz)| {
-                let x = actor.pos.x.checked_add(*dx)?;
-                let y = actor.pos.y.checked_add(*dy)?;
-                let z = actor.pos.z.checked_add(*dz)?;
-                let candidate = HexDto { x, y, z };
-
-                if restrict_to_tiles && !snapshot.tiles.iter().any(|t| t.pos == candidate) {
-                    return None;
-                }
-
-                let occupied = snapshot
-                    .units
-                    .iter()
-                    .any(|u| u.hp > 0 && u.pos == candidate);
-                if occupied {
-                    return None;
-                }
-
-                let dist = hex_distance(&candidate, &enemy.pos);
-                if dist < current_dist {
-                    Some((dist, candidate))
-                } else {
-                    None
-                }
-            })
-            .min_by_key(|(dist, pos)| (*dist, pos.x, pos.y, pos.z))
-            .map(|(_, pos)| pos);
-
-        match best_step {
-            Some(dest) => Some(PlyAction::Move { dest }),
-            None => Some(PlyAction::Pass),
-        }
-    }
-}
-
-fn hex_distance(a: &HexDto, b: &HexDto) -> i32 {
-    let dx = (i32::from(a.x) - i32::from(b.x)).abs();
-    let dy = (i32::from(a.y) - i32::from(b.y)).abs();
-    let dz = (i32::from(a.z) - i32::from(b.z)).abs();
-    (dx + dy + dz) / 2
-}
-
-fn direction_toward(src: &HexDto, dst: &HexDto) -> Option<Direction> {
-    let dx = i32::from(dst.x) - i32::from(src.x);
-    let dy = i32::from(dst.y) - i32::from(src.y);
-    let dz = i32::from(dst.z) - i32::from(src.z);
-    if dz < 0 && dx >= 0 && dy > 0 {
-        Some(Direction::North)
-    } else if dx > 0 && dy <= 0 && dz < 0 {
-        Some(Direction::Northeast)
-    } else if dy < 0 && dx > 0 && dz >= 0 {
-        Some(Direction::Southeast)
-    } else if dz > 0 && dx <= 0 && dy < 0 {
-        Some(Direction::South)
-    } else if dx < 0 && dy >= 0 && dz > 0 {
-        Some(Direction::Southwest)
-    } else if dy > 0 && dx < 0 && dz <= 0 {
-        Some(Direction::Northwest)
-    } else {
-        None
-    }
-}
-
 fn active_unit_id(snapshot: &BattleSnapshotView) -> Option<u64> {
     if snapshot.outcome != BattleOutcomeDto::InProgress {
         return None;
@@ -245,12 +91,12 @@ struct SupervisorState {
 
 /// Unified supervisor for both hosted and Bring-Your-Own-Hardware (BYOH) agents.
 ///
-/// Both modes share the exact same `BattleCommand::SubmitAction` protocol as human
-/// players. Only `AgentMode::Hosted` agents in `AgentStatus::Running` state are
-/// stepped by the server, bounded by a per-agent step budget.
+/// Hosted agents delegate decision-making directly to Lean's authoritative
+/// `BattleCommand::SuggestBotAction` kernel and submit the returned `PlyAction`
+/// through the exact same `BattleCommand::SubmitAction` protocol as human players
+/// and BYOH agents. Zero combat or hex math is duplicated in Rust.
 pub struct AgentSupervisor<A: BattleActorHandle> {
     actor: A,
-    policy: Arc<dyn AgentPolicy>,
     step_budget_per_agent: usize,
     state: Arc<Mutex<SupervisorState>>,
 }
@@ -259,7 +105,6 @@ impl<A: BattleActorHandle> Clone for AgentSupervisor<A> {
     fn clone(&self) -> Self {
         Self {
             actor: self.actor.clone(),
-            policy: Arc::clone(&self.policy),
             step_budget_per_agent: self.step_budget_per_agent,
             state: Arc::clone(&self.state),
         }
@@ -267,24 +112,16 @@ impl<A: BattleActorHandle> Clone for AgentSupervisor<A> {
 }
 
 impl<A: BattleActorHandle> AgentSupervisor<A> {
-    /// Creates a supervisor using `DefaultDefensivePolicy` and `DEFAULT_AGENT_STEP_BUDGET`.
+    /// Creates a supervisor backed by Lean's authoritative `SuggestBotAction` kernel
+    /// with `DEFAULT_AGENT_STEP_BUDGET`.
     pub fn new(actor: A) -> Self {
-        Self::with_policy(
-            actor,
-            Arc::new(DefaultDefensivePolicy),
-            DEFAULT_AGENT_STEP_BUDGET,
-        )
+        Self::with_step_budget(actor, DEFAULT_AGENT_STEP_BUDGET)
     }
 
-    /// Creates a supervisor with a custom policy and per-agent step budget.
-    pub fn with_policy(
-        actor: A,
-        policy: Arc<dyn AgentPolicy>,
-        step_budget_per_agent: usize,
-    ) -> Self {
+    /// Creates a supervisor with an explicit per-agent step budget.
+    pub fn with_step_budget(actor: A, step_budget_per_agent: usize) -> Self {
         Self {
             actor,
-            policy,
             step_budget_per_agent,
             state: Arc::new(Mutex::new(SupervisorState::default())),
         }
@@ -414,9 +251,10 @@ impl<A: BattleActorHandle> AgentSupervisor<A> {
             .unwrap_or_default()
     }
 
-    /// Evaluates a single snapshot and submits at most one `BattleCommand::SubmitAction`
-    /// if the active unit belongs to a `Running` `AgentMode::Hosted` agent with remaining
-    /// step budget. Returns the number of commands submitted (`0` or `1`).
+    /// Evaluates a single snapshot by querying Lean's `BattleCommand::SuggestBotAction`
+    /// and submitting at most one `BattleCommand::SubmitAction` if the active unit
+    /// belongs to a `Running` `AgentMode::Hosted` agent with remaining step budget.
+    /// Returns the number of `SubmitAction` commands submitted (`0` or `1`).
     pub async fn step_hosted_for_snapshot(&self, snapshot: &BattleSnapshotView) -> usize {
         let Some(unit_id) = active_unit_id(snapshot) else {
             return 0;
@@ -450,8 +288,16 @@ impl<A: BattleActorHandle> AgentSupervisor<A> {
             return 0;
         };
 
-        let Some(action) = self.policy.choose_action(unit.id, snapshot) else {
-            return 0;
+        let suggestion = self
+            .actor
+            .submit_command(BattleCommand::SuggestBotAction {
+                match_id: snapshot.match_id,
+                actor: unit.id,
+            })
+            .await;
+        let action = match suggestion {
+            ServerEnvelope::BotSuggestion { actor, action } if actor == unit.id => action,
+            _ => return 0,
         };
 
         // Re-check status and reserve one step atomically before awaiting actor submission.
@@ -546,23 +392,25 @@ impl<A: BattleActorHandle> AgentSupervisor<A> {
 mod tests {
     use super::*;
     use crate::generated::equanimity_wire::{
-        BattleSide, BattleUnitKind, BattleUnitView, Direction, Element, StoneDto, TileView,
-        WeaponKind, SCHEMA_HASH,
+        BattleSide, BattleUnitKind, BattleUnitView, Direction, Element, HexDto, PlyAction,
+        StoneDto, TileView, WeaponKind, SCHEMA_HASH,
     };
 
     #[derive(Clone)]
     struct MockActorHandle {
         submitted: Arc<Mutex<Vec<BattleCommand>>>,
         snapshots: Arc<Mutex<HashMap<u64, BattleSnapshotView>>>,
+        suggested_action: PlyAction,
         tx: broadcast::Sender<ServerEnvelope>,
     }
 
     impl MockActorHandle {
-        fn new() -> Self {
+        fn new(suggested_action: PlyAction) -> Self {
             let (tx, _) = broadcast::channel(32);
             Self {
                 submitted: Arc::new(Mutex::new(Vec::new())),
                 snapshots: Arc::new(Mutex::new(HashMap::new())),
+                suggested_action,
                 tx,
             }
         }
@@ -585,10 +433,16 @@ mod tests {
     impl BattleActorHandle for MockActorHandle {
         async fn submit_command(&self, cmd: BattleCommand) -> ServerEnvelope {
             if let Ok(mut g) = self.submitted.lock() {
-                g.push(cmd);
+                g.push(cmd.clone());
             }
-            ServerEnvelope::HandshakeOk {
-                schema_hash: SCHEMA_HASH.to_string(),
+            match cmd {
+                BattleCommand::SuggestBotAction { actor, .. } => ServerEnvelope::BotSuggestion {
+                    actor,
+                    action: self.suggested_action.clone(),
+                },
+                _ => ServerEnvelope::HandshakeOk {
+                    schema_hash: SCHEMA_HASH.to_string(),
+                },
             }
         }
 
@@ -643,28 +497,20 @@ mod tests {
             stall_turns: 0,
             action_queue: vec![active],
             units,
-            tiles: vec![
-                TileView {
-                    pos: HexDto { x: 0, y: 0, z: 0 },
-                    comp: zero_stone(),
-                },
-                TileView {
-                    pos: HexDto { x: 1, y: -1, z: 0 },
-                    comp: zero_stone(),
-                },
-                TileView {
-                    pos: HexDto { x: 2, y: -2, z: 0 },
-                    comp: zero_stone(),
-                },
-            ],
+            tiles: vec![TileView {
+                pos: HexDto { x: 0, y: 0, z: 0 },
+                comp: zero_stone(),
+            }],
+            dots: vec![],
             legal_moves: vec![],
             legal_targets: vec![],
+            legal_mounts: vec![],
         }
     }
 
     #[tokio::test]
     async fn stopped_hosted_agent_emits_zero_commands() {
-        let actor = MockActorHandle::new();
+        let actor = MockActorHandle::new(PlyAction::Pass);
         let supervisor = AgentSupervisor::new(actor.clone());
 
         supervisor
@@ -694,15 +540,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn running_hosted_agent_moves_toward_nearest_enemy_and_respects_budget() {
-        let actor = MockActorHandle::new();
-        let supervisor = AgentSupervisor::with_policy(actor.clone(), Arc::new(DefaultDefensivePolicy), 2);
+    async fn running_hosted_agent_queries_lean_suggestion_and_respects_budget() {
+        let suggested = PlyAction::Move {
+            dest: HexDto { x: 1, y: -1, z: 0 },
+        };
+        let actor = MockActorHandle::new(suggested.clone());
+        let supervisor = AgentSupervisor::with_step_budget(actor.clone(), 2);
 
         supervisor
             .register_agent(HostedAgentSpec {
                 agent_id: 7,
                 owner_player_id: 10,
-                name: "starter-bot".to_string(),
+                name: "lean-bot".to_string(),
                 mode: AgentMode::Hosted {
                     stone_fee_per_day: 1,
                 },
@@ -726,15 +575,20 @@ mod tests {
         assert_eq!(supervisor.step_hosted_for_snapshot(&snap).await, 0);
 
         let cmds = actor.commands();
-        assert_eq!(cmds.len(), 2);
+        assert_eq!(cmds.len(), 4);
         assert_eq!(
             cmds[0],
+            BattleCommand::SuggestBotAction {
+                match_id: 42,
+                actor: 100,
+            }
+        );
+        assert_eq!(
+            cmds[1],
             BattleCommand::SubmitAction {
                 match_id: 42,
                 actor: 100,
-                action: PlyAction::Move {
-                    dest: HexDto { x: 1, y: -1, z: 0 },
-                },
+                action: suggested,
             }
         );
 
@@ -743,35 +597,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn default_policy_passes_when_no_enemy_or_already_adjacent() {
-        let policy = DefaultDefensivePolicy;
-
-        let alone = sample_snapshot(
-            1,
-            vec![sample_unit(
-                100,
-                10,
-                BattleSide::Attacker,
-                HexDto { x: 0, y: 0, z: 0 },
-            )],
-            100,
-        );
-        assert_eq!(policy.choose_action(100, &alone), Some(PlyAction::Pass));
-
-        let adjacent = sample_snapshot(
-            2,
-            vec![
-                sample_unit(100, 10, BattleSide::Attacker, HexDto { x: 0, y: 0, z: 0 }),
-                sample_unit(200, 20, BattleSide::Defender, HexDto { x: 1, y: -1, z: 0 }),
-            ],
-            100,
-        );
-        assert_eq!(policy.choose_action(100, &adjacent), Some(PlyAction::Pass));
-    }
-
-    #[tokio::test]
     async fn mint_byoh_token_registers_external_agent_in_auth_registry() {
-        let actor = MockActorHandle::new();
+        let actor = MockActorHandle::new(PlyAction::Pass);
         let supervisor = AgentSupervisor::new(actor);
         let mut auth = AuthRegistry::new();
 
@@ -826,7 +653,10 @@ mod tests {
 
     #[tokio::test]
     async fn listener_drives_watched_match_and_deduplicates_seq() {
-        let actor = MockActorHandle::new();
+        let suggested = PlyAction::Move {
+            dest: HexDto { x: 1, y: -1, z: 0 },
+        };
+        let actor = MockActorHandle::new(suggested.clone());
         let supervisor = AgentSupervisor::new(actor.clone());
 
         supervisor
@@ -860,14 +690,21 @@ mod tests {
         handle.abort();
 
         let cmds = actor.commands();
-        assert_eq!(cmds.len(), 1);
-        assert!(matches!(
+        assert_eq!(cmds.len(), 2);
+        assert_eq!(
             cmds[0],
+            BattleCommand::SuggestBotAction {
+                match_id: 42,
+                actor: 100,
+            }
+        );
+        assert_eq!(
+            cmds[1],
             BattleCommand::SubmitAction {
                 match_id: 42,
                 actor: 100,
-                action: PlyAction::Move { .. },
+                action: suggested,
             }
-        ));
+        );
     }
 }

@@ -3,6 +3,8 @@ import type {
   ActionPreviewView,
   BattleSnapshotView,
   BattleUnitView,
+  DotTicketView,
+  HexDto,
   PlyAction,
   TileView,
   UnitImpactPreview,
@@ -590,6 +592,55 @@ const HUD_CSS = `
 .eq-world-hp[data-impacted="true"] {
   box-shadow: 0 0 0 1px #FFF2A6;
 }
+.eq-world-dots {
+  display: none;
+  flex-wrap: wrap;
+  gap: 2px;
+  margin-top: 2px;
+}
+.eq-world-dots[data-has-dots="true"] {
+  display: flex;
+}
+.eq-world-dot-badge {
+  padding: 1px 3px;
+  font-size: 8px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  line-height: 1.05;
+  text-transform: uppercase;
+  white-space: nowrap;
+  border: 1px solid #FF9E1B;
+  background: rgba(255, 85, 30, 0.22);
+  color: #FF9E1B;
+}
+.eq-world-dot-badge[data-kind="heal"] {
+  border-color: #39FF88;
+  background: rgba(57, 255, 136, 0.18);
+  color: #39FF88;
+}
+.eq-hud-roster-dots {
+  grid-column: 2 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  margin-top: 2px;
+}
+.eq-hud-dot-pill {
+  padding: 1px 4px;
+  font-size: 8px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  border: 1px solid #FF9E1B;
+  background: rgba(255, 85, 30, 0.20);
+  color: #FF9E1B;
+}
+.eq-hud-dot-pill[data-kind="heal"] {
+  border-color: #39FF88;
+  background: rgba(57, 255, 136, 0.16);
+  color: #39FF88;
+}
 
 .eq-hud-bottom-stack {
   display: flex;
@@ -678,11 +729,33 @@ const HUD_CSS = `
 .eq-hud-roster-impact[data-tone="heal"]   { color: #39FF88; }
 .eq-hud-roster-impact[data-tone="dot"]    { color: #FF9E1B; }
 
-.eq-hud-btn-attack-quick[data-active-preview="true"] {
+.eq-hud-btn-attack-quick[data-active-preview="true"],
+.eq-hud-btn-heal-quick[data-active-preview="true"],
+.eq-hud-btn-mount-quick[data-active-preview="true"] {
   background: #FFF2A6;
   color: #050507;
   outline: 1px solid #00E5FF;
   outline-offset: -2px;
+}
+
+.eq-hud-btn-heal-quick {
+  background: #39FF88;
+  color: #050507;
+  font-weight: 800;
+}
+.eq-hud-btn-heal-quick:hover:not(:disabled) {
+  background: #A6FFCC;
+  color: #050507;
+}
+
+.eq-hud-btn-mount-quick {
+  background: linear-gradient(135deg, #2EE88A 0%, #FFD447 100%);
+  color: #050507;
+  font-weight: 800;
+}
+.eq-hud-btn-mount-quick:hover:not(:disabled) {
+  background: #FFF2A6;
+  color: #050507;
 }
 
 @keyframes eqPopupRise {
@@ -707,6 +780,7 @@ const HUD_CSS = `
   animation: eqPopupRise 1.25s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 .eq-world-popup[data-tone="damage"] { border-color: #FF2A2A; color: #FF5555; }
+.eq-world-popup[data-tone="dot"]    { border-color: #FF9E1B; color: #FF9E1B; }
 .eq-world-popup[data-tone="shield"] { border-color: #00E5FF; color: #00E5FF; }
 .eq-world-popup[data-tone="ko"]     { border-color: #FF2A2A; background: #FF2A2A; color: #050507; font-size: 13px; }
 .eq-world-popup[data-tone="heal"]   { border-color: #39FF88; color: #39FF88; }
@@ -1287,7 +1361,9 @@ const HUD_CSS = `
     display: none;
   }
 
-  .eq-hud-btn-attack-quick {
+  .eq-hud-btn-attack-quick,
+  .eq-hud-btn-heal-quick,
+  .eq-hud-btn-mount-quick {
     flex: 1 0 auto;
     white-space: nowrap;
     min-height: 44px;
@@ -1409,6 +1485,7 @@ export class DomBattleHud implements BattleHudSurface {
   private readonly actionListeners = new Set<(action: PlyAction) => void>();
   private readonly selectUnitListeners = new Set<(unitId: number) => void>();
   private readonly quickTargetListeners = new Set<(targetUnitId: number) => void>();
+  private readonly quickMountListeners = new Set<(nescientHex: HexDto) => void>();
   private readonly hoverQuickTargetListeners = new Set<(targetUnitId: number | null) => void>();
 
   private localPlayerId = 1;
@@ -1893,14 +1970,19 @@ export class DomBattleHud implements BattleHudSurface {
       const rng = actUnit === null ? "" : (actUnit.weapon === "sword" || actUnit.weapon === "glove" ? "RNG 1" : "RNG 5–8");
       const nTgt = snapshot.legalTargets.length;
       const nMov = snapshot.legalMoves.length;
-      const mustPass = this.localTurnActive && snapshot.outcome === "inProgress" && nTgt === 0 && nMov === 0;
+      const nMnt = snapshot.legalMounts.length;
+      const mustPass = this.localTurnActive && snapshot.outcome === "inProgress" && nTgt === 0 && nMov === 0 && nMnt === 0;
       if (mustPass) {
         this.rangePillEl.textContent = `NO ACTIONS LEFT (${rng}) · PASS TO END TURN`;
         this.rangePillEl.style.borderColor = "#FF9E1B";
         this.rangePillEl.style.color = "#FF9E1B";
+      } else if (nMnt > 0 && nTgt === 0) {
+        this.rangePillEl.textContent = `MOUNT READY (${nMnt} WILD) · ${rng}`;
+        this.rangePillEl.style.borderColor = "#39FF88";
+        this.rangePillEl.style.color = "#39FF88";
       } else {
         this.rangePillEl.textContent = nTgt > 0
-          ? `ATTACK READY (${nTgt} GOLD LOCK-ON · ${rng})`
+          ? `ATTACK READY (${nTgt} LOCK-ON · ${rng})`
           : `NO TARGETS IN RANGE (${rng})`;
         this.rangePillEl.style.borderColor = nTgt > 0 ? "#FF9E1B" : "";
         this.rangePillEl.style.color = nTgt > 0 ? "#FF9E1B" : "#8E939E";
@@ -1949,7 +2031,8 @@ export class DomBattleHud implements BattleHudSurface {
       this.canSubmit &&
       snapshot !== null &&
       snapshot.legalMoves.length === 0 &&
-      snapshot.legalTargets.length === 0;
+      snapshot.legalTargets.length === 0 &&
+      snapshot.legalMounts.length === 0;
 
     let confirmLabel = formatConfirmActionLabel(pendingAction);
     if (pendingAction !== null && pendingAction.tag === "move" && snapshot !== null) {
@@ -1966,6 +2049,16 @@ export class DomBattleHud implements BattleHudSurface {
           confirmLabel = `Confirm Move (DEF ${destDef})`;
         }
       }
+    } else if (pendingAction !== null && pendingAction.tag === "targetBow") {
+      confirmLabel = `Confirm Bow Volley (${pendingAction.targets.length})`;
+    } else if (pendingAction !== null && pendingAction.tag === "mount") {
+      const mountUnit = snapshot?.units.find(
+        (u) =>
+          u.pos.x === pendingAction.nescientHex.x &&
+          u.pos.y === pendingAction.nescientHex.y &&
+          u.pos.z === pendingAction.nescientHex.z,
+      );
+      confirmLabel = mountUnit !== undefined ? `Confirm Mount #${mountUnit.id}` : "Confirm Mount";
     }
     this.confirmBtn.textContent = confirmLabel;
     this.confirmBtn.disabled = !this.canSubmit || pendingAction === null;
@@ -2021,7 +2114,15 @@ export class DomBattleHud implements BattleHudSurface {
 
   private renderQuickTargetButtons(snapshot: BattleSnapshotView | null): void {
     const targets: BattleUnitView[] = [];
-    if (this.canSubmit && snapshot !== null && snapshot.legalTargets.length > 0) {
+    const mounts: { readonly hex: HexDto; readonly unit: BattleUnitView | null }[] = [];
+    if (this.canSubmit && snapshot !== null) {
+      for (const mHex of snapshot.legalMounts) {
+        const mUnit =
+          snapshot.units.find(
+            (u) => u.pos.x === mHex.x && u.pos.y === mHex.y && u.pos.z === mHex.z,
+          ) ?? null;
+        mounts.push({ hex: mHex, unit: mUnit });
+      }
       for (const tHex of snapshot.legalTargets) {
         const tgt = snapshot.units.find(
           (u) => u.pos.x === tHex.x && u.pos.y === tHex.y && u.pos.z === tHex.z,
@@ -2030,33 +2131,68 @@ export class DomBattleHud implements BattleHudSurface {
       }
     }
 
-    const activeTargetHex =
-      this.hoveredQuickTargetId !== null
-        ? targets.find((u) => u.id === this.hoveredQuickTargetId)?.pos ?? null
-        : this.pendingAction?.tag === "targetSingle"
-          ? this.pendingAction.target
-          : this.pendingAction?.tag === "targetBow"
-            ? this.pendingAction.targets[0] ?? null
-            : null;
+    const activeTargetKeys = new Set<string>();
+    if (this.hoveredQuickTargetId !== null) {
+      const hTgt = targets.find((u) => u.id === this.hoveredQuickTargetId);
+      if (hTgt !== undefined) {
+        activeTargetKeys.add(`${hTgt.pos.x},${hTgt.pos.y},${hTgt.pos.z}`);
+      }
+    }
+    if (this.pendingAction?.tag === "targetSingle") {
+      const p = this.pendingAction.target;
+      activeTargetKeys.add(`${p.x},${p.y},${p.z}`);
+    } else if (this.pendingAction?.tag === "targetBow") {
+      for (const p of this.pendingAction.targets) {
+        activeTargetKeys.add(`${p.x},${p.y},${p.z}`);
+      }
+    }
+    const activeMountKey =
+      this.pendingAction?.tag === "mount"
+        ? `${this.pendingAction.nescientHex.x},${this.pendingAction.nescientHex.y},${this.pendingAction.nescientHex.z}`
+        : null;
 
-    const key = targets
+    const mountsKey = mounts
+      .map((m) => `m:${m.unit?.id ?? 0}:${m.hex.x},${m.hex.y},${m.hex.z}`)
+      .join("|");
+    const targetsKey = targets
       .map((u) => {
+        const isAllyHeal = u.owner === this.localPlayerId && u.kind !== "wildNescient";
         const pv = this.quickTargetPreviews.get(u.id);
         const tag =
           pv === undefined
             ? ""
             : pv.impacts.map((im) => `${im.unitId}:${im.kind}:${im.amount}:${im.turns}:${im.nextHp}`).join(",");
-        return `${u.id}:${u.weapon}:${tag}`;
+        return `t:${u.id}:${isAllyHeal ? "H" : "A"}:${u.weapon}:${tag}`;
       })
       .join("|");
+    const key = `${mountsKey}||${targetsKey}`;
 
     if (key !== this.lastQuickTargetsKey) {
       this.lastQuickTargetsKey = key;
       const qtFrag = document.createDocumentFragment();
+
+      for (const m of mounts) {
+        const mb = document.createElement("button");
+        mb.type = "button";
+        mb.className = "eq-hud-btn eq-hud-btn-mount-quick";
+        mb.dataset["mountKey"] = `${m.hex.x},${m.hex.y},${m.hex.z}`;
+        mb.textContent =
+          m.unit !== null
+            ? `⊕ MOUNT #${m.unit.id} ${m.unit.primary.toUpperCase()}`
+            : `⊕ MOUNT ${formatHex(m.hex)}`;
+        mb.addEventListener("click", () => {
+          for (const l of this.quickMountListeners) l(m.hex);
+        });
+        qtFrag.appendChild(mb);
+      }
+
       for (const tgt of targets) {
+        const isAllyHeal = tgt.owner === this.localPlayerId && tgt.kind !== "wildNescient";
         const qb = document.createElement("button");
         qb.type = "button";
-        qb.className = "eq-hud-btn eq-hud-btn-attack-quick";
+        qb.className = isAllyHeal
+          ? "eq-hud-btn eq-hud-btn-heal-quick"
+          : "eq-hud-btn eq-hud-btn-attack-quick";
         qb.dataset["targetId"] = String(tgt.id);
 
         const pv = this.quickTargetPreviews.get(tgt.id);
@@ -2068,7 +2204,9 @@ export class DomBattleHud implements BattleHudSurface {
             ? ` · ${desc.short} (+${pv.impacts.length - 1})`
             : ` · ${desc.short}`;
         }
-        qb.textContent = `⊕ Attack #${tgt.id} ${tgt.weapon.toUpperCase()}${summary}`;
+        qb.textContent = isAllyHeal
+          ? `⊕ HEAL #${tgt.id} ${tgt.weapon.toUpperCase()}${summary}`
+          : `⊕ Attack #${tgt.id} ${tgt.weapon.toUpperCase()}${summary}`;
 
         qb.addEventListener("pointerenter", (ev: PointerEvent) => {
           if (ev.pointerType === "touch") return;
@@ -2104,14 +2242,16 @@ export class DomBattleHud implements BattleHudSurface {
     // Update active-preview highlight in place without rebuilding DOM
     for (const child of Array.from(this.quickTargetsWrap.children)) {
       if (!(child instanceof HTMLButtonElement)) continue;
+      const mKey = child.dataset["mountKey"];
+      if (mKey !== undefined) {
+        child.dataset["activePreview"] = activeMountKey !== null && mKey === activeMountKey ? "true" : "false";
+        continue;
+      }
       const tid = Number(child.dataset["targetId"] ?? "0");
       const tgt = targets.find((u) => u.id === tid);
       const isActive =
         tgt !== undefined &&
-        activeTargetHex !== null &&
-        tgt.pos.x === activeTargetHex.x &&
-        tgt.pos.y === activeTargetHex.y &&
-        tgt.pos.z === activeTargetHex.z;
+        activeTargetKeys.has(`${tgt.pos.x},${tgt.pos.y},${tgt.pos.z}`);
       child.dataset["activePreview"] = isActive ? "true" : "false";
     }
   }
@@ -2335,6 +2475,16 @@ export class DomBattleHud implements BattleHudSurface {
         impactByUnit.set(imp.unitId, imp);
       }
     }
+    const dotsByUnit = new Map<number, DotTicketView[]>();
+    for (const dot of snapshot.dots) {
+      if (dot.remaining <= 0) continue;
+      let list = dotsByUnit.get(dot.targetId);
+      if (list === undefined) {
+        list = [];
+        dotsByUnit.set(dot.targetId, list);
+      }
+      list.push(dot);
+    }
     for (const u of sorted) {
       const btn = document.createElement("button");
       btn.type = "button";
@@ -2353,11 +2503,23 @@ export class DomBattleHud implements BattleHudSurface {
               return `<span class="eq-hud-roster-impact" data-tone="${d.tone}">${d.short}</span>`;
             })()
           : "";
+      const unitDots = dotsByUnit.get(u.id);
+      const dotsHtml =
+        unitDots !== undefined && unitDots.length > 0
+          ? `<div class="eq-hud-roster-dots">${unitDots
+              .map((d) =>
+                d.kind === "heal"
+                  ? `<span class="eq-hud-dot-pill" data-kind="heal">HOT +${d.amount}×${d.remaining}</span>`
+                  : `<span class="eq-hud-dot-pill" data-kind="damage">DOT -${d.amount}×${d.remaining}</span>`,
+              )
+              .join("")}</div>`
+          : "";
       btn.innerHTML =
         `<span style="display:inline-block;width:7px;height:7px;background:${teamColor};${isAlly ? "" : "transform:rotate(45deg)"}"></span>` +
         `<span><strong style="color:${elVis.color}">${weaponGlyph(u.weapon)}</strong> #${u.id} ${u.weapon.toUpperCase()}${impHtml}</span>` +
         `<span class="eq-hud-mono">${imp !== undefined ? `${u.hp}→${imp.nextHp}` : `${u.hp}/${u.maxHp}`}</span>` +
-        `<div class="eq-hud-roster-hpbar"><div class="eq-hud-roster-hpfill" style="width:${pct}%;background:${hpColor}"></div></div>`;
+        `<div class="eq-hud-roster-hpbar"><div class="eq-hud-roster-hpfill" style="width:${pct}%;background:${hpColor}"></div></div>` +
+        dotsHtml;
       btn.addEventListener("click", () => {
         for (const l of this.selectUnitListeners) l(u.id);
       });
@@ -2386,6 +2548,17 @@ export class DomBattleHud implements BattleHudSurface {
         impactByUnit.set(imp.unitId, imp);
       }
     }
+    const dotsByUnit = new Map<number, DotTicketView[]>();
+    const snapDots = this.lastState?.snapshot?.dots ?? [];
+    for (const dot of snapDots) {
+      if (dot.remaining <= 0) continue;
+      let list = dotsByUnit.get(dot.targetId);
+      if (list === undefined) {
+        list = [];
+        dotsByUnit.set(dot.targetId, list);
+      }
+      list.push(dot);
+    }
     const glyph = (w: WeaponKind): string =>
       w === "sword" ? "◆" : w === "bow" ? "⌃" : w === "glove" ? "◎" : "⦵";
     for (const a of anchors) {
@@ -2398,7 +2571,8 @@ export class DomBattleHud implements BattleHudSurface {
         el.innerHTML =
           `<div class="eq-world-preview-tag"></div>` +
           `<div class="eq-world-hp-head"><span class="lbl"></span><span class="hp"></span></div>` +
-          `<div class="eq-world-hp-track"><div class="eq-world-hp-fill"></div><div class="eq-world-hp-delta"></div></div>`;
+          `<div class="eq-world-hp-track"><div class="eq-world-hp-fill"></div><div class="eq-world-hp-delta"></div></div>` +
+          `<div class="eq-world-dots"></div>`;
         this.worldHpLayerEl.appendChild(el);
         this.worldHpNodes.set(u.id, el);
       }
@@ -2418,7 +2592,31 @@ export class DomBattleHud implements BattleHudSurface {
       const fill = el.querySelector(".eq-world-hp-fill") as HTMLDivElement | null;
       const deltaEl = el.querySelector(".eq-world-hp-delta") as HTMLDivElement | null;
       const tagEl = el.querySelector(".eq-world-preview-tag") as HTMLDivElement | null;
+      const dotsEl = el.querySelector(".eq-world-dots") as HTMLDivElement | null;
       const imp = impactByUnit.get(u.id);
+
+      if (dotsEl !== null) {
+        const unitDots = dotsByUnit.get(u.id);
+        const dotSig =
+          unitDots !== undefined && unitDots.length > 0
+            ? unitDots.map((d) => `${d.kind}:${d.amount}x${d.remaining}`).join("|")
+            : "";
+        if (dotsEl.dataset["sig"] !== dotSig) {
+          dotsEl.dataset["sig"] = dotSig;
+          dotsEl.dataset["hasDots"] = dotSig.length > 0 ? "true" : "false";
+          if (unitDots !== undefined && unitDots.length > 0) {
+            dotsEl.innerHTML = unitDots
+              .map((d) =>
+                d.kind === "heal"
+                  ? `<span class="eq-world-dot-badge" data-kind="heal">HOT +${d.amount}×${d.remaining}</span>`
+                  : `<span class="eq-world-dot-badge" data-kind="damage">DOT -${d.amount}×${d.remaining}</span>`,
+              )
+              .join("");
+          } else {
+            dotsEl.textContent = "";
+          }
+        }
+      }
 
       if (lbl !== null) lbl.textContent = `${glyph(u.weapon)}#${u.id}`;
       if (imp !== undefined) {
@@ -2470,7 +2668,7 @@ export class DomBattleHud implements BattleHudSurface {
     screenX: number,
     screenY: number,
     text: string,
-    tone: "damage" | "shield" | "ko" | "heal" | "pass" = "damage",
+    tone: "damage" | "dot" | "shield" | "ko" | "heal" | "pass" = "damage",
   ): void {
     const el = document.createElement("div");
     el.className = "eq-world-popup";
@@ -2492,6 +2690,7 @@ export class DomBattleHud implements BattleHudSurface {
 
   attachViewControls(callbacks: {
     readonly onCamera: (preset: "flat" | "iso" | "horizon") => void;
+    readonly onCameraLock: (locked: boolean) => void;
     readonly onRetro: (mode: "hd" | "n64_240" | "snes_hi") => void;
   }): void {
     const camStrip = document.createElement("div");
@@ -2509,6 +2708,32 @@ export class DomBattleHud implements BattleHudSurface {
       camBtns.push(b);
       camStrip.appendChild(b);
     }
+
+    let camLocked = true;
+    const camLockBtn = document.createElement("button");
+    camLockBtn.type = "button";
+    camLockBtn.className = "eq-hud-view-btn active";
+    camLockBtn.style.marginLeft = "4px";
+    camLockBtn.style.border = "1px solid var(--eq-accent-cyan)";
+    camLockBtn.style.background = "rgba(0, 229, 255, 0.16)";
+    camLockBtn.style.color = "var(--eq-accent-cyan)";
+    camLockBtn.textContent = "CAM: FIXED";
+    camLockBtn.title = "Toggle fixed camera vs free drag orbit";
+    camLockBtn.addEventListener("click", () => {
+      camLocked = !camLocked;
+      camLockBtn.classList.toggle("active", camLocked);
+      camLockBtn.textContent = camLocked ? "CAM: FIXED" : "CAM: ORBIT";
+      if (camLocked) {
+        camLockBtn.style.borderColor = "var(--eq-accent-cyan)";
+        camLockBtn.style.background = "rgba(0, 229, 255, 0.16)";
+        camLockBtn.style.color = "var(--eq-accent-cyan)";
+      } else {
+        camLockBtn.style.borderColor = "var(--eq-border-strong)";
+        camLockBtn.style.background = "#0C0D10";
+        camLockBtn.style.color = "var(--eq-text)";
+      }
+      callbacks.onCameraLock(camLocked);
+    });
 
     const modeStrip = document.createElement("div");
     modeStrip.className = "eq-hud-view-strip";
@@ -2539,6 +2764,7 @@ export class DomBattleHud implements BattleHudSurface {
     });
 
     this.statusRowEl.appendChild(camStrip);
+    this.statusRowEl.appendChild(camLockBtn);
     this.statusRowEl.appendChild(modeStrip);
     this.statusRowEl.appendChild(newMatchBtn);
   }
@@ -2547,6 +2773,13 @@ export class DomBattleHud implements BattleHudSurface {
     this.newMatchListeners.add(listener);
     return () => {
       this.newMatchListeners.delete(listener);
+    };
+  }
+
+  onQuickMount(listener: (nescientHex: HexDto) => void): () => void {
+    this.quickMountListeners.add(listener);
+    return () => {
+      this.quickMountListeners.delete(listener);
     };
   }
 

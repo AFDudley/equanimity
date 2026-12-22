@@ -78,7 +78,8 @@ pub(crate) async fn validate_command_scope<A: BattleActorHandle>(
         }
         BattleCommand::TickTimeout { match_id, .. }
         | BattleCommand::SyncSince { match_id, .. }
-        | BattleCommand::PreviewAction { match_id, .. } => {
+        | BattleCommand::PreviewAction { match_id, .. }
+        | BattleCommand::SuggestBotAction { match_id, .. } => {
             if *match_id != route_match_id {
                 return Err(format!(
                     "command matchId {match_id} does not match route {route_match_id}"
@@ -245,6 +246,10 @@ mod tests {
                         impacts: vec![],
                     },
                 },
+                BattleCommand::SuggestBotAction { actor, .. } => ServerEnvelope::BotSuggestion {
+                    actor,
+                    action: PlyAction::Pass,
+                },
                 BattleCommand::SubmitAction { match_id, .. }
                 | BattleCommand::SyncSince { match_id, .. }
                 | BattleCommand::TickTimeout { match_id, .. } => {
@@ -279,8 +284,10 @@ mod tests {
                             squad_slot: 0,
                         }],
                         tiles: vec![],
+                        dots: vec![],
                         legal_moves: vec![],
                         legal_targets: vec![],
+                        legal_mounts: vec![],
                     };
                     if let Ok(mut map) = self.snapshots.lock() {
                         map.insert(match_id, view.clone());

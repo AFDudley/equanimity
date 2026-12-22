@@ -5,6 +5,7 @@ import Equanimity.Cbor
 import Equanimity.Units
 import Equanimity.Battle.Targeting
 import Equanimity.Battle.Step
+import Equanimity.Battle.Bot
 import Equanimity.Wire.Schema
 import Equanimity.Wire.Codec
 
@@ -90,6 +91,38 @@ private def placeScient
     hp        := bu.stats.maxHp
     squadSlot := SquadSlot.ofProof slot hslot }
 
+private def mkNescient
+    (id : Nat) (owner : Nat) (primary : Element) (comp : Stone) (sex : UnitSex)
+    (hid : 1 ≤ id ∧ id ≤ maxEntityId := by decide)
+    (howner : owner ≤ maxEntityId := by decide)
+    (hpos : 1 ≤ (comp.get primary).val := by decide)
+    (hopp : (comp.get primary.opp).val = 0 := by decide)
+    (hone : (comp.get primary.orthLeft).val = 0 ∨ (comp.get primary.orthRight).val = 0 := by decide)
+    (hl : (comp.get primary.orthLeft).val ≤ (comp.get primary).val := by decide)
+    (hr : (comp.get primary.orthRight).val ≤ (comp.get primary).val := by decide) : Nescient :=
+  { id            := UnitId.ofProof id hid
+    owner         := PlayerId.ofProof owner howner
+    primary       := primary
+    comp          := comp
+    sex           := sex
+    species       := NescientSpecies.classify primary comp
+    primaryPos    := hpos
+    oppZero       := hopp
+    atMostOneOrth := hone
+    orthLeftCap   := hl
+    orthRightCap  := hr }
+
+private def placeWildNescient
+    (n : Nescient) (pos : HexCube) (facing : Direction) (slot : Nat)
+    (hslot : slot < maxSquadSize := by decide) : PlacedUnit :=
+  let bu := BattleUnit.wildNescient n
+  { unit      := bu
+    side      := .attacker
+    pos       := pos
+    facing    := facing
+    hp        := bu.stats.maxHp
+    squadSlot := SquadSlot.ofProof slot hslot }
+
 /-! ## 2. Deterministic Initial Battle State -/
 
 private def elemClamp (n : Nat) : ElemVal :=
@@ -133,10 +166,13 @@ private def demoUnits : List PlacedUnit :=
   let defIce : Scient :=
     mkScient 4 2 .ice (mkStone 10 0 20 80) .male
       { kind := .bow, primary := .ice, comp := mkStone 0 0 10 40 }
+  let wildEarth : Nescient :=
+    mkNescient 5 0 .earth (mkStone 100 30 0 0) .male
   [ placeScient atkEarth .attacker (mkHex (-3)   3   0)  .southeast 0
   , placeScient atkFire  .attacker (mkHex (-3)   2   1)  .northeast 1
   , placeScient defWind  .defender (mkHex   3  (-3)  0)  .northwest 0
-  , placeScient defIce   .defender (mkHex   3  (-2) (-1)) .southwest 1 ]
+  , placeScient defIce   .defender (mkHex   3  (-2) (-1)) .southwest 1
+  , placeWildNescient wildEarth (mkHex 0 (-2) 2) .south 2 ]
 
 /-- Deterministic valid initial 2v2 Binary Tactics battle for any match identifier. -/
 def defaultDemoBattle (matchId : FieldId) : BattleState :=
@@ -225,6 +261,9 @@ def dispatchCommand (st : BattleState) (cmd : BattleCommand) : BattleState × Se
     match BattleState.previewAction st actor action with
     | .ok view   => (st, .actionPreview view)
     | .error err => (st, .refusal (battleErrorToWireRefusal err))
+  | .suggestBotAction _ actor =>
+    let act := Equanimity.Battle.Bot.chooseBotAction st actor
+    (st, .botSuggestion actor act)
 
 /-- Decode one canonical CBOR `BattleCommand`, dispatch it on `st`, and encode the `ServerEnvelope`. -/
 def dispatchCommandCbor (st : BattleState) (cmdBytes : PayloadBytes) : BattleState × PayloadBytes :=
@@ -270,11 +309,12 @@ def replayCommandsCbor (matchId : FieldId) (cmdsBytes : PayloadBytes) : PayloadB
 /-! ## 6. Pure State-Table Helpers for `EquanimityShell.Ffi` -/
 
 private def commandMatchId? : BattleCommand → Option FieldId
-  | .submitAction matchId _ _  => some matchId
-  | .previewAction matchId _ _ => some matchId
-  | .tickTimeout matchId _     => some matchId
-  | .syncSince matchId _       => some matchId
-  | .handshake _               => none
+  | .submitAction matchId _ _   => some matchId
+  | .previewAction matchId _ _  => some matchId
+  | .suggestBotAction matchId _ => some matchId
+  | .tickTimeout matchId _      => some matchId
+  | .syncSince matchId _        => some matchId
+  | .handshake _                => none
 
 private def firstMatchId : List BattleCommand → FieldId
   | [] => defaultMatchId
@@ -351,5 +391,10 @@ theorem dispatchCommand_preview_preserves_state
   unfold dispatchCommand
   dsimp only
   cases BattleState.previewAction st actor action <;> rfl
+
+/-- Enforces: INV-BT-BOT-01 (Read-only bot suggestion can never mutate battle state) -/
+theorem dispatchCommand_suggestBot_preserves_state
+    (st : BattleState) (matchId : FieldId) (actor : UnitId) :
+    (dispatchCommand st (.suggestBotAction matchId actor)).1 = st := rfl
 
 end Equanimity.Wire.Dispatch

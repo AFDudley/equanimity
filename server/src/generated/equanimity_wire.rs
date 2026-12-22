@@ -2,7 +2,7 @@
 use serde::{Deserialize, Serialize};
 
 pub const PROTOCOL_VERSION: &str = "1.0.0";
-pub const SCHEMA_HASH: &str = "9ed98e878e3afacec3c210d79171dd009cb2a976a963c615112355f900e78cb5";
+pub const SCHEMA_HASH: &str = "8ba9d71277a2940bd020d5e220f3ab415205931e0ff83f70203e65157a321748";
 
 pub fn verify_schema_hash(actual: &str) -> bool {
     actual == SCHEMA_HASH
@@ -191,6 +191,13 @@ pub enum BattleCommand {
         #[serde(rename = "action")]
         action: PlyAction,
     },
+    #[serde(rename = "suggestBotAction")]
+    SuggestBotAction {
+        #[serde(rename = "matchId")]
+        match_id: u64,
+        #[serde(rename = "actor")]
+        actor: u64,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -199,6 +206,18 @@ pub enum ImpactKind {
     Damage,
     #[serde(rename = "heal")]
     Heal,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DotTicketView {
+    #[serde(rename = "targetId")]
+    pub target_id: u64,
+    #[serde(rename = "kind")]
+    pub kind: ImpactKind,
+    #[serde(rename = "amount")]
+    pub amount: u32,
+    #[serde(rename = "remaining")]
+    pub remaining: u8,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -295,10 +314,14 @@ pub struct BattleSnapshotView {
     pub units: Vec<BattleUnitView>,
     #[serde(rename = "tiles")]
     pub tiles: Vec<TileView>,
+    #[serde(rename = "dots")]
+    pub dots: Vec<DotTicketView>,
     #[serde(rename = "legalMoves")]
     pub legal_moves: Vec<HexDto>,
     #[serde(rename = "legalTargets")]
     pub legal_targets: Vec<HexDto>,
+    #[serde(rename = "legalMounts")]
+    pub legal_mounts: Vec<HexDto>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -347,6 +370,13 @@ pub enum ServerEnvelope {
     ActionPreview {
         #[serde(rename = "view")]
         view: ActionPreviewView,
+    },
+    #[serde(rename = "botSuggestion")]
+    BotSuggestion {
+        #[serde(rename = "actor")]
+        actor: u64,
+        #[serde(rename = "action")]
+        action: PlyAction,
     },
     #[serde(rename = "refusal")]
     Refusal {

@@ -473,3 +473,49 @@ export function computeHpPercent(hp: number, maxHp: number): number {
   }
   return Math.min(100, Math.max(0, Math.round((hp / maxHp) * 1000) / 10));
 }
+
+export type BowTargetClickDecision =
+  | { readonly kind: "preview"; readonly action: Extract<PlyAction, { readonly tag: "targetBow" }> }
+  | { readonly kind: "confirm"; readonly action: Extract<PlyAction, { readonly tag: "targetBow" }> };
+
+/**
+ * Authoritative Bow 1–4 multi-target volley state transition shared by 3D board clicks
+ * and bottom quick-target buttons:
+ * - Same sextant & not yet selected (and < 4 targets): append target to volley
+ * - Same sextant & already selected (> 1 targets): remove target from volley
+ * - Same sextant & sole selected target: confirm immediately
+ * - Different sextant (or non-Bow pending action): start new 1-target volley in that sextant
+ */
+export function resolveBowTargetClick(
+  currentPending: PlyAction | null,
+  targetHex: HexDto,
+  dir: Direction,
+): BowTargetClickDecision {
+  const targetKey = `${targetHex.x},${targetHex.y},${targetHex.z}`;
+  if (currentPending !== null && currentPending.tag === "targetBow" && currentPending.dir === dir) {
+    const existingIdx = currentPending.targets.findIndex(
+      (h) => `${h.x},${h.y},${h.z}` === targetKey,
+    );
+    if (existingIdx !== -1) {
+      if (currentPending.targets.length === 1) {
+        return { kind: "confirm", action: currentPending };
+      }
+      const nextTargets = currentPending.targets.filter((_, idx) => idx !== existingIdx);
+      return {
+        kind: "preview",
+        action: { tag: "targetBow", dir, targets: nextTargets },
+      };
+    }
+    if (currentPending.targets.length < 4) {
+      return {
+        kind: "preview",
+        action: { tag: "targetBow", dir, targets: [...currentPending.targets, targetHex] },
+      };
+    }
+    return { kind: "preview", action: currentPending };
+  }
+  return {
+    kind: "preview",
+    action: { tag: "targetBow", dir, targets: [targetHex] },
+  };
+}

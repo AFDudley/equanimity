@@ -187,10 +187,18 @@ def btProtocol : WireProtocol :=
                   , varDef "previewAction"
                       [ fld "matchId" (primRef .u64)
                       , fld "actor"   (primRef .u64)
-                      , fld "action"  (namedRef "PlyAction") ] ] }
+                      , fld "action"  (namedRef "PlyAction") ]
+                  , varDef "suggestBotAction"
+                      [ fld "matchId" (primRef .u64)
+                      , fld "actor"   (primRef .u64) ] ] }
           , sumDef "ImpactKind"
               { head := unitVariant "damage"
                 tail := [unitVariant "heal"] }
+          , recordDef "DotTicketView"
+              [ fld "targetId"  (primRef .u64)
+              , fld "kind"      (namedRef "ImpactKind")
+              , fld "amount"    (primRef .u32)
+              , fld "remaining" (primRef .u8) ]
           , recordDef "UnitImpactPreview"
               [ fld "unitId"     (primRef .u64)
               , fld "pos"        (namedRef "HexDto")
@@ -234,8 +242,10 @@ def btProtocol : WireProtocol :=
               , fld "actionQueue"  (listRef (primRef .u64))
               , fld "units"        (listRef (namedRef "BattleUnitView"))
               , fld "tiles"        (listRef (namedRef "TileView"))
+              , fld "dots"         (listRef (namedRef "DotTicketView"))
               , fld "legalMoves"   (listRef (namedRef "HexDto"))
-              , fld "legalTargets" (listRef (namedRef "HexDto")) ]
+              , fld "legalTargets" (listRef (namedRef "HexDto"))
+              , fld "legalMounts"  (listRef (namedRef "HexDto")) ]
           , sumDef "WireRefusal"
               { head :=
                   varDef "schemaMismatch"
@@ -251,6 +261,9 @@ def btProtocol : WireProtocol :=
                 tail :=
                   [ varDef "snapshot" [fld "view" (namedRef "BattleSnapshotView")]
                   , varDef "actionPreview" [fld "view" (namedRef "ActionPreviewView")]
+                  , varDef "botSuggestion"
+                      [ fld "actor"  (primRef .u64)
+                      , fld "action" (namedRef "PlyAction") ]
                   , varDef "refusal"  [fld "err"  (namedRef "WireRefusal")] ] }
           ] }
     ffiFns :=
@@ -336,12 +349,21 @@ inductive BattleCommand where
   | syncSince (matchId : FieldId) (sinceSeq : ActionCount)
   | handshake (schemaHash : SchemaHash)
   | previewAction (matchId : FieldId) (actor : UnitId) (action : PlyAction)
+  | suggestBotAction (matchId : FieldId) (actor : UnitId)
   deriving Repr, BEq, DecidableEq
 
 /-- Concept: Every ImpactKind is a closed combat impact polarity on the wire. -/
 inductive ImpactKind where
   | damage
   | heal
+  deriving Repr, BEq, DecidableEq
+
+/-- Concept: Every DotTicketView is a serialized pending damage-over-time or heal-over-time ticket. -/
+structure DotTicketView where
+  targetId  : UnitId
+  kind      : ImpactKind
+  amount    : StatVal
+  remaining : DotRemaining
   deriving Repr, BEq, DecidableEq
 
 /-- Concept: Every UnitImpactPreview is the exact engine-computed combat impact on one affected unit. -/
@@ -399,8 +421,10 @@ structure BattleSnapshotView where
   actionQueue  : List UnitId
   units        : List BattleUnitView
   tiles        : List TileView
+  dots         : List DotTicketView
   legalMoves   : List HexDto
   legalTargets : List HexDto
+  legalMounts  : List HexDto
   deriving Repr, BEq, DecidableEq
 
 /-- Concept: Every WireRefusal is a closed protocol or rule refusal returned by the engine. -/
@@ -417,6 +441,7 @@ inductive ServerEnvelope where
   | handshakeOk (schemaHash : SchemaHash)
   | snapshot (view : BattleSnapshotView)
   | actionPreview (view : ActionPreviewView)
+  | botSuggestion (actor : UnitId) (action : PlyAction)
   | refusal (err : WireRefusal)
   deriving Repr, BEq, DecidableEq
 

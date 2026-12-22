@@ -82,6 +82,10 @@ export function applyServerEnvelope(
       return state;
     }
 
+    case "botSuggestion": {
+      return state;
+    }
+
     case "refusal": {
       if (env.err.tag === "schemaMismatch") {
         return {

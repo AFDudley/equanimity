@@ -8,10 +8,12 @@ import Equanimity.Battle.Step
 import Equanimity.Wire.Schema
 
 /-!
-  Deterministic zero-RNG Binary Tactics bot policy and headless symmetric
-  balance evaluator (`Equanimity.Battle.Bot`).
-  - `chooseBotAction`: pure deterministic policy over `BattleState`
+  Deterministic zero-RNG Binary Tactics 2-step ply lookahead bot policy and
+  headless symmetric balance evaluator (`Equanimity.Battle.Bot`).
+  - `chooseBotAction`: single-kernel deterministic 2-step ply lookahead over
+    `BattleState.step` (zero duplicated damage, targeting, or range formulas)
   - `runMatchSteps`: bounded match runner structurally recursive on `stepsLeft : Nat`
+    directly stepping validated bot actions (zero silent pass fallback)
   - `runSymmetryBalanceCheck`: equal-weight 1v1 mirror suite across all
     4 EFWI elements (`earth`, `fire`, `wind`, `ice`) × 4 weapons (`sword`, `bow`, `glove`, `wand`)
   - Co-located kernel proofs for `INV-BOT-01` and `INV-BOT-02`
@@ -49,7 +51,7 @@ structure BalanceSummary where
   matchups     : List BalanceMatchupResult
   deriving Repr, BEq, DecidableEq
 
-/-! ## 2. Pure Deterministic Bot Policy -/
+/-! ## 2. Pure Single-Kernel 2-Step Lookahead Bot Policy -/
 
 private def hexToDto (h : HexCube) : HexDto :=
   { x := h.x, y := h.y, z := h.z }
@@ -59,10 +61,25 @@ private def botWeaponKind : BattleUnit → WeaponKind
   | .wildNescient _ => .sword
   | .mounted _ _    => .sword
 
+private def isWildUnit : BattleUnit → Bool
+  | .scient _       => false
+  | .wildNescient _ => true
+  | .mounted _ _    => false
+
+private def isScientUnit : BattleUnit → Bool
+  | .scient _       => true
+  | .wildNescient _ => false
+  | .mounted _ _    => false
+
 private def findBotUnit : List PlacedUnit → UnitId → Option PlacedUnit
   | [], _id => none
   | u :: us, id =>
     if u.unit.id = id then some u else findBotUnit us id
+
+private def findTileComp : List BattleTile → HexCube → Stone
+  | [], _pos => Stone.zero
+  | t :: ts, pos =>
+    if t.pos = pos then t.comp else findTileComp ts pos
 
 private def isHexOccupied : List PlacedUnit → HexCube → Bool
   | [], _pos => false
@@ -76,29 +93,8 @@ private def isEnemyOf (actorSide candidateSide : BattleSide) : Bool :=
   | .attacker, .attacker => false
   | .defender, .defender => false
 
-private def betterEnemy (origin : HexCube) (best cand : PlacedUnit) : PlacedUnit :=
-  let db := (origin.distance best.pos).val
-  let dc := (origin.distance cand.pos).val
-  if dc < db then cand
-  else if dc = db then
-    if cand.unit.id.val < best.unit.id.val then cand else best
-  else best
-
-private def findNearestEnemyFold (origin : HexCube) (actorSide : BattleSide) :
-    Option PlacedUnit → List PlacedUnit → Option PlacedUnit
-  | best, [] => best
-  | best, cand :: rest =>
-    let nextBest :=
-      if isEnemyOf actorSide cand.side then
-        match best with
-        | none => some cand
-        | some b => some (betterEnemy origin b cand)
-      else
-        best
-    findNearestEnemyFold origin actorSide nextBest rest
-
-private def nearestEnemy (units : List PlacedUnit) (actor : PlacedUnit) : Option PlacedUnit :=
-  findNearestEnemyFold actor.pos actor.side none units
+private def isCombatEnemy (actorSide : BattleSide) (actorIsWild : Bool) (cand : PlacedUnit) : Bool :=
+  isEnemyOf actorSide cand.side && (actorIsWild || !isWildUnit cand.unit)
 
 private def lexOrdThen (first second : Ordering) : Ordering :=
   match first with
@@ -111,118 +107,314 @@ private def hexCmp (a b : HexCube) : Ordering :=
     (lexOrdThen (compare a.y.val b.y.val)
       (compare a.z.val b.z.val))
 
-private def betterMoveDest (enemyPos best cand : HexCube) : HexCube :=
-  let db := (best.distance enemyPos).val
-  let dc := (cand.distance enemyPos).val
+private def betterEnemy (origin : HexCube) (best cand : PlacedUnit) : PlacedUnit :=
+  let db := (origin.distance best.pos).val
+  let dc := (origin.distance cand.pos).val
   if dc < db then cand
   else if dc = db then
-    match hexCmp cand best with
-    | .lt => cand
-    | .eq => best
-    | .gt => best
+    if cand.unit.id.val < best.unit.id.val then cand else best
   else best
 
-private def bestMoveFold (enemyPos : HexCube) :
-    Option HexCube → List HexCube → Option HexCube
+private def findNearestEnemyFold (origin : HexCube) (actorSide : BattleSide) (actorIsWild : Bool) :
+    Option PlacedUnit → List PlacedUnit → Option PlacedUnit
   | best, [] => best
   | best, cand :: rest =>
     let nextBest :=
-      match best with
-      | none => some cand
-      | some b => some (betterMoveDest enemyPos b cand)
-    bestMoveFold enemyPos nextBest rest
+      if isCombatEnemy actorSide actorIsWild cand then
+        match best with
+        | none => some cand
+        | some b => some (betterEnemy origin b cand)
+      else
+        best
+    findNearestEnemyFold origin actorSide actorIsWild nextBest rest
 
-private def chooseMoveAction (st : BattleState) (actor enemy : PlacedUnit) : PlyAction :=
-  let curDist := (actor.pos.distance enemy.pos).val
+private def nearestEnemy (units : List PlacedUnit) (actorSide : BattleSide) (actorIsWild : Bool)
+    (origin : HexCube) : Option PlacedUnit :=
+  findNearestEnemyFold origin actorSide actorIsWild none units
+
+private def nearestWildDistFold (origin : HexCube) : Option Nat → List PlacedUnit → Option Nat
+  | best, [] => best
+  | best, cand :: rest =>
+    let nextBest :=
+      if isWildUnit cand.unit then
+        let d := (origin.distance cand.pos).val
+        match best with
+        | none => some d
+        | some b => some (min b d)
+      else
+        best
+    nearestWildDistFold origin nextBest rest
+
+private def isInjuredSameElemAlly (actor cand : PlacedUnit) : Bool :=
+  cand.unit.id != actor.unit.id
+    && cand.side == actor.side
+    && actor.unit.damageMode == .magic
+    && actor.unit.primary == cand.unit.primary
+    && cand.hp.val < cand.unit.stats.maxHp.val
+
+private def insertByHpAsc (u : PlacedUnit) : List PlacedUnit → List PlacedUnit
+  | [] => [u]
+  | x :: xs =>
+    if u.hp.val < x.hp.val || (u.hp.val == x.hp.val && u.unit.id.val < x.unit.id.val) then
+      u :: x :: xs
+    else
+      x :: insertByHpAsc u xs
+
+private def sortByHpAsc : List PlacedUnit → List PlacedUnit
+  | [] => []
+  | u :: us => insertByHpAsc u (sortByHpAsc us)
+
+/-- Generate all non-empty subsets of a small list (up to 4 bow targets in one sextant). -/
+private def nonEmptySubsets : List HexDto → List (List HexDto)
+  | [] => []
+  | h :: hs =>
+    let tailSubs := nonEmptySubsets hs
+    [h] :: (tailSubs.map (fun s => h :: s)) ++ tailSubs
+
+private def bowAttackCandidates (st : BattleState) (actor : PlacedUnit) : List PlyAction :=
+  let enemies := st.units.filter fun cand =>
+    isEnemyOf actor.side cand.side && inWeaponRange actor.pos cand.pos .bow
+  Direction.all.flatMap fun dir =>
+    let inSextant := enemies.filter fun cand =>
+      match actor.pos.directionTo cand.pos with
+      | .ok d => d == dir
+      | .error _ => false
+    let top4 := (sortByHpAsc inSextant).take 4
+    let hexes := top4.map fun cand => hexToDto cand.pos
+    (nonEmptySubsets hexes).map fun sub => .targetBow dir sub
+
+private def dedupWandKey (origin : HexCube) (target : HexCube) : Option (Direction × Nat) :=
+  match origin.directionTo target with
+  | .ok dir => some (dir, (origin.distance target).val)
+  | .error _ => none
+
+private def wandCandidatesFold (origin : HexCube) :
+    List (Direction × Nat) → List PlacedUnit → List PlyAction
+  | _seen, [] => []
+  | seen, cand :: rest =>
+    match dedupWandKey origin cand.pos with
+    | none => wandCandidatesFold origin seen rest
+    | some k =>
+      if seen.any (fun s => s == k) then
+        wandCandidatesFold origin seen rest
+      else
+        .targetSingle (hexToDto cand.pos) :: wandCandidatesFold origin (k :: seen) rest
+
+private def wandAttackCandidates (st : BattleState) (actor : PlacedUnit) : List PlyAction :=
+  let targets := st.units.filter fun cand =>
+    inWeaponRange actor.pos cand.pos .wand
+      && (isEnemyOf actor.side cand.side || isInjuredSameElemAlly actor cand)
+  wandCandidatesFold actor.pos [] targets
+
+private def meleeAttackCandidates (st : BattleState) (actor : PlacedUnit) : List PlyAction :=
+  let targets := st.units.filter fun cand =>
+    (actor.pos.distance cand.pos).val == 1
+      && (isEnemyOf actor.side cand.side || isInjuredSameElemAlly actor cand)
+  targets.map fun cand => .targetSingle (hexToDto cand.pos)
+
+private def attackCandidates (st : BattleState) (actor : PlacedUnit) : List PlyAction :=
+  match botWeaponKind actor.unit with
+  | .sword => meleeAttackCandidates st actor
+  | .glove => meleeAttackCandidates st actor
+  | .bow   => bowAttackCandidates st actor
+  | .wand  => wandAttackCandidates st actor
+
+private def mountCandidates (st : BattleState) (actor : PlacedUnit) : List PlyAction :=
+  if isScientUnit actor.unit then
+    let wilds := st.units.filter fun cand =>
+      isWildUnit cand.unit && (actor.pos.distance cand.pos).val ≤ 4
+    wilds.map fun cand => .mount (hexToDto cand.pos)
+  else
+    []
+
+private def weaponBandScore (w : WeaponKind) (d : Nat) : Int :=
+  match w with
+  | .sword | .glove =>
+    if d == 1 then 60
+    else if d == 0 then 0
+    else -Int.ofNat ((d - 1) * 40)
+  | .bow | .wand =>
+    if 5 ≤ d && d ≤ 8 then
+      let delta := if d ≥ 6 then d - 6 else 6 - d
+      120 - Int.ofNat (delta * 15)
+    else if d < 5 then
+      -Int.ofNat ((5 - d) * 90)
+    else
+      -Int.ofNat ((d - 8) * 60)
+
+private def preScoreMoveDest (st : BattleState) (actor : PlacedUnit) (dest : HexCube) : Int :=
+  let actorIsWild := isWildUnit actor.unit
+  let w := botWeaponKind actor.unit
+  let bandTerm : Int :=
+    match nearestEnemy st.units actor.side actorIsWild dest with
+    | none => 0
+    | some enemy => weaponBandScore w (dest.distance enemy.pos).val
+  let inRangeBonus : Int :=
+    if st.units.any (fun cand => isCombatEnemy actor.side actorIsWild cand && inWeaponRange dest cand.pos w) then
+      250
+    else
+      0
+  let mountBonus : Int :=
+    if isScientUnit actor.unit then
+      match nearestWildDistFold dest none st.units with
+      | none => 0
+      | some dw => if dw ≤ 4 then 120 else -Int.ofNat (dw * 8)
+    else
+      0
+  let tileDef : Int := Int.ofNat ((findTileComp st.tiles dest).weight.val / 8)
+  bandTerm + inRangeBonus + mountBonus + tileDef
+
+private def insertTopMove (item : HexCube × Int) : List (HexCube × Int) → List (HexCube × Int)
+  | [] => [item]
+  | x :: xs =>
+    if item.2 > x.2 || (item.2 == x.2 && hexCmp item.1 x.1 == .lt) then
+      item :: x :: xs
+    else
+      x :: insertTopMove item xs
+
+private def topMoveDests (maxCount : Nat) (scored : List (HexCube × Int)) : List HexCube :=
+  let sorted := scored.foldl (fun acc it => (insertTopMove it acc).take maxCount) []
+  sorted.map Prod.fst
+
+private def moveCandidates (st : BattleState) (actor : PlacedUnit) (maxCount : Nat) :
+    List PlyAction :=
   let minD := HexDist.ofProof 1 (by decide)
   let maxD := HexDist.ofProof 4 (by decide)
-  let candidates :=
-    (actor.pos.donutBand minD maxD).filter fun h =>
-      !isHexOccupied st.units h && (h.distance enemy.pos).val < curDist
-  match bestMoveFold enemy.pos none candidates with
-  | none => .pass
-  | some dest => .move (hexToDto dest)
+  let legalDests := (actor.pos.donutBand minD maxD).filter fun h => !isHexOccupied st.units h
+  let scored := legalDests.map fun h => (h, preScoreMoveDest st actor h)
+  (topMoveDests maxCount scored).map fun h => .move (hexToDto h)
 
-private def canAttackNow (actor enemy : PlacedUnit) : Bool :=
-  inWeaponRange actor.pos enemy.pos (botWeaponKind actor.unit)
-
-private def chooseAttackAction (actor enemy : PlacedUnit) : PlyAction :=
-  let w := botWeaponKind actor.unit
-  if inWeaponRange actor.pos enemy.pos w then
-    match w with
-    | .sword => .targetSingle (hexToDto enemy.pos)
-    | .glove => .targetSingle (hexToDto enemy.pos)
-    | .wand  => .targetSingle (hexToDto enemy.pos)
-    | .bow   =>
-      match actor.pos.directionTo enemy.pos with
-      | .ok dir => .targetBow dir [hexToDto enemy.pos]
-      | .error .sameHex => .pass
-      | .error .outOfBounds => .pass
+private def evalUnitTerm (st : BattleState) (actorSide : BattleSide) (actorIsWild : Bool)
+    (u : PlacedUnit) : Int :=
+  if !actorIsWild && isWildUnit u.unit then
+    0
+  else if u.side == actorSide then
+    let hpTerm : Int := Int.ofNat u.hp.val
+    let survivalBonus : Int := 1800
+    let tileDef : Int := Int.ofNat ((findTileComp st.tiles u.pos).weight.val / 8)
+    let bandTerm : Int :=
+      match nearestEnemy st.units actorSide actorIsWild u.pos with
+      | none => 0
+      | some enemy => weaponBandScore (botWeaponKind u.unit) (u.pos.distance enemy.pos).val
+    let wildTerm : Int :=
+      if isScientUnit u.unit then
+        match nearestWildDistFold u.pos none st.units with
+        | none => 0
+        | some dw => -Int.ofNat (dw * 8)
+      else
+        0
+    hpTerm + survivalBonus + tileDef + bandTerm + wildTerm
   else
-    .pass
+    -(Int.ofNat u.hp.val) - 1500
 
-/-- Choose the deterministic zero-RNG bot action for `actor` in `st`. -/
+private def evalDotTerm (units : List PlacedUnit) (actorSide : BattleSide) (actorIsWild : Bool)
+    (d : DotTicket) : Int :=
+  match findBotUnit units d.targetId with
+  | none => 0
+  | some t =>
+    if !actorIsWild && isWildUnit t.unit then
+      0
+    else
+      match d.impact with
+      | .damage amt =>
+        let rawTotal := d.remaining.val * amt.val
+        let eff := min rawTotal t.hp.val
+        let koBonus : Int := if rawTotal ≥ t.hp.val then 750 else 0
+        let koRisk : Int := if rawTotal ≥ t.hp.val then 900 else 0
+        if t.side == actorSide then -(Int.ofNat eff) - koRisk
+        else Int.ofNat eff + koBonus
+      | .heal amt =>
+        let rawTotal := d.remaining.val * amt.val
+        let missing := t.unit.stats.maxHp.val - t.hp.val
+        let eff := min rawTotal missing
+        if t.side == actorSide then Int.ofNat eff
+        else -(Int.ofNat eff)
+
+/-- Pure weapon-agnostic state utility over `BattleState`. -/
+private def evalState (st : BattleState) (actorSide : BattleSide) (actorIsWild : Bool) : Int :=
+  match st.outcome with
+  | .attackerWins => if actorSide == .attacker then 1000000 else -1000000
+  | .defenderWins => if actorSide == .defender then 1000000 else -1000000
+  | .worldWins    => if actorIsWild then 1000000 else -1000000
+  | .inProgress =>
+    let unitScore := st.units.foldl (fun acc u => acc + evalUnitTerm st actorSide actorIsWild u) 0
+    let dotScore := st.dots.foldl (fun acc d => acc + evalDotTerm st.units actorSide actorIsWild d) 0
+    let stallPenalty : Int :=
+      match actorSide with
+      | .attacker => -(Int.ofNat (st.passStreak.val * 35)) - Int.ofNat (st.stallTurns.val * 120)
+      | .defender => 0
+    unitScore + dotScore + stallPenalty
+
+private def pickBestStep (st : BattleState) (actor : UnitId) (scoreNext : BattleState → Int) :
+    List PlyAction → Option (PlyAction × Int) → Option (PlyAction × Int)
+  | [], best => best
+  | act :: rest, best =>
+    let nextBest :=
+      match BattleState.step st actor act with
+      | .error _ => best
+      | .ok st1 =>
+        let sc := scoreNext st1
+        match best with
+        | none => some (act, sc)
+        | some (bAct, bSc) => if sc > bSc then some (act, sc) else some (bAct, bSc)
+    pickBestStep st actor scoreNext rest nextBest
+
+private def bestSecondActionScore (st1 : BattleState) (actorSide : BattleSide)
+    (actorIsWild : Bool) : Int :=
+  match st1.outcome with
+  | .attackerWins | .defenderWins | .worldWins =>
+    evalState st1 actorSide actorIsWild
+  | .inProgress =>
+    match st1.phase with
+    | .firstAction => evalState st1 actorSide actorIsWild
+    | .secondAction uid fk =>
+      match findBotUnit st1.units uid with
+      | none => evalState st1 actorSide actorIsWild
+      | some u1 =>
+        let cands2 : List PlyAction :=
+          match fk with
+          | .moved | .mounted =>
+            attackCandidates st1 u1 ++ [.pass]
+          | .targeted =>
+            mountCandidates st1 u1 ++ moveCandidates st1 u1 8 ++ [.pass]
+          | .passed =>
+            attackCandidates st1 u1 ++ mountCandidates st1 u1 ++ moveCandidates st1 u1 8 ++ [.pass]
+        match pickBestStep st1 uid (fun st2 => evalState st2 actorSide actorIsWild) cands2 none with
+        | some (_, sc) => sc
+        | none         => evalState st1 actorSide actorIsWild
+
+/-- Choose the deterministic zero-RNG bot action for `actor` in `st` via 2-step ply lookahead
+    evaluated directly through `BattleState.step`. -/
 def chooseBotAction (st : BattleState) (actor : UnitId) : PlyAction :=
   match findBotUnit st.units actor with
   | none => .pass
   | some u =>
-    match nearestEnemy st.units u with
-    | none => .pass
-    | some enemy =>
+    let actorIsWild := isWildUnit u.unit
+    let (cands, scoreFn) : List PlyAction × (BattleState → Int) :=
       match st.phase with
       | .firstAction =>
-        if canAttackNow u enemy then chooseAttackAction u enemy
-        else chooseMoveAction st u enemy
+        ( attackCandidates st u ++ mountCandidates st u ++ moveCandidates st u 12 ++ [.pass]
+        , fun st1 => bestSecondActionScore st1 u.side actorIsWild )
       | .secondAction _ .moved =>
-        if canAttackNow u enemy then chooseAttackAction u enemy
-        else .pass
+        ( attackCandidates st u ++ [.pass]
+        , fun st1 => evalState st1 u.side actorIsWild )
       | .secondAction _ .mounted =>
-        if canAttackNow u enemy then chooseAttackAction u enemy
-        else .pass
+        ( attackCandidates st u ++ [.pass]
+        , fun st1 => evalState st1 u.side actorIsWild )
       | .secondAction _ .targeted =>
-        if (u.pos.distance enemy.pos).val = 1 then .pass
-        else chooseMoveAction st u enemy
+        ( mountCandidates st u ++ moveCandidates st u 16 ++ [.pass]
+        , fun st1 => evalState st1 u.side actorIsWild )
       | .secondAction _ .passed =>
-        if canAttackNow u enemy then chooseAttackAction u enemy
-        else chooseMoveAction st u enemy
+        ( attackCandidates st u ++ mountCandidates st u ++ moveCandidates st u 12 ++ [.pass]
+        , fun st1 => evalState st1 u.side actorIsWild )
+    match pickBestStep st actor scoreFn cands none with
+    | some (act, _) => act
+    | none          => .pass
 
 /-! ## 3. Pure Bounded Match Runner -/
 
-private def stepOrKeep (st : BattleState) (actor : UnitId) (action : PlyAction) :
-    BattleState :=
-  match BattleState.step st actor action with
-  | .ok st' => st'
-  | .error err =>
-    match err with
-    | .battleAlreadyEnded         => st
-    | .noActiveUnit               => st
-    | .notActiveUnit _            => st
-    | .duplicateActionInPly       => st
-    | .destinationOutOfMoveRange  => st
-    | .destinationOccupied        => st
-    | .targetError _              => st
-    | .noTargetAtHex              => st
-    | .mountTargetNotWildNescient => st
-    | .mountRequiresScient        => st
-
-private def stepWithPassFallback (st : BattleState) (actor : UnitId) (action : PlyAction) :
-    BattleState :=
-  match BattleState.step st actor action with
-  | .ok st' => st'
-  | .error err =>
-    match err with
-    | .battleAlreadyEnded         => st
-    | .noActiveUnit               => st
-    | .notActiveUnit _            => st
-    | .duplicateActionInPly       => stepOrKeep st actor .pass
-    | .destinationOutOfMoveRange  => stepOrKeep st actor .pass
-    | .destinationOccupied        => stepOrKeep st actor .pass
-    | .targetError _              => stepOrKeep st actor .pass
-    | .noTargetAtHex              => stepOrKeep st actor .pass
-    | .mountTargetNotWildNescient => stepOrKeep st actor .pass
-    | .mountRequiresScient        => stepOrKeep st actor .pass
-
-/-- Pure bounded match runner structurally recursive on `stepsLeft`. -/
+/-- Pure bounded match runner structurally recursive on `stepsLeft`.
+    Directly steps `chooseBotAction` through `BattleState.step` with zero silent pass fallback. -/
 def runMatchSteps : Nat → BattleState → BattleState
   | 0, st => st
   | k + 1, st =>
@@ -235,7 +427,9 @@ def runMatchSteps : Nat → BattleState → BattleState
       | .empty => st
       | .active entry =>
         let act := chooseBotAction st entry.unitId
-        runMatchSteps k (stepWithPassFallback st entry.unitId act)
+        match BattleState.step st entry.unitId act with
+        | .ok st'   => runMatchSteps k st'
+        | .error _  => st
 
 /-! ## 4. Headless Symmetric Balance Suite -/
 
@@ -378,32 +572,61 @@ def runSymmetryBalanceCheck (maxSteps : ActionCount) : BalanceSummary :=
 
 /-! ## 5. Co-located Kernel Proofs (`INV-BOT-01`, `INV-BOT-02`) -/
 
-private theorem stepOrKeep_preserves_matchId
-    (st : BattleState) (actor : UnitId) (action : PlyAction) :
-    (stepOrKeep st actor action).matchId = st.matchId := by
-  unfold stepOrKeep
-  cases hs : BattleState.step st actor action with
-  | ok st' => exact BattleState.step_preserves_matchId st st' actor action hs
-  | error err => cases err <;> rfl
+private theorem pickBestStep_valid
+    (st : BattleState) (actor : UnitId) (scoreNext : BattleState → Int)
+    (cands : List PlyAction) (best : Option (PlyAction × Int))
+    (hBest : ∀ a sc, best = some (a, sc) → ∃ st', BattleState.step st actor a = .ok st') :
+    ∀ a sc, pickBestStep st actor scoreNext cands best = some (a, sc) →
+      ∃ st', BattleState.step st actor a = .ok st' := by
+  induction cands generalizing best with
+  | nil =>
+    intro a sc hEq
+    exact hBest a sc hEq
+  | cons act rest ih =>
+    intro a sc hEq
+    unfold pickBestStep at hEq
+    apply ih _ _ a sc hEq
+    intro a' sc' hNext
+    cases hs : BattleState.step st actor act with
+    | error _ =>
+      simp only [hs] at hNext
+      exact hBest a' sc' hNext
+    | ok st1 =>
+      simp only [hs] at hNext
+      cases best with
+      | none =>
+        injection hNext with hPair
+        injection hPair with hAct _
+        subst hAct
+        exact ⟨st1, hs⟩
+      | some p =>
+        rcases p with ⟨bAct, bSc⟩
+        dsimp only at hNext
+        split at hNext
+        · injection hNext with hPair
+          injection hPair with hAct _
+          subst hAct
+          exact ⟨st1, hs⟩
+        · injection hNext with hPair
+          injection hPair with hAct hSc
+          subst hAct; subst hSc
+          exact hBest bAct bSc rfl
 
-private theorem stepWithPassFallback_preserves_matchId
-    (st : BattleState) (actor : UnitId) (action : PlyAction) :
-    (stepWithPassFallback st actor action).matchId = st.matchId := by
-  unfold stepWithPassFallback
-  cases hs : BattleState.step st actor action with
-  | ok st' => exact BattleState.step_preserves_matchId st st' actor action hs
-  | error err =>
-    cases err with
-    | battleAlreadyEnded => rfl
-    | noActiveUnit => rfl
-    | notActiveUnit _ => rfl
-    | duplicateActionInPly => exact stepOrKeep_preserves_matchId st actor .pass
-    | destinationOutOfMoveRange => exact stepOrKeep_preserves_matchId st actor .pass
-    | destinationOccupied => exact stepOrKeep_preserves_matchId st actor .pass
-    | targetError _ => exact stepOrKeep_preserves_matchId st actor .pass
-    | noTargetAtHex => exact stepOrKeep_preserves_matchId st actor .pass
-    | mountTargetNotWildNescient => exact stepOrKeep_preserves_matchId st actor .pass
-    | mountRequiresScient => exact stepOrKeep_preserves_matchId st actor .pass
+/-- Enforces: INV-BOT-01 (Every action returned by `chooseBotAction` is guaranteed legal under `BattleState.step` whenever `.pass` is legal.) -/
+theorem chooseBotAction_step_ok (st : BattleState) (actor : UnitId)
+    (hPass : ∃ stP, BattleState.step st actor .pass = .ok stP) :
+    ∃ st', BattleState.step st actor (chooseBotAction st actor) = .ok st' := by
+  unfold chooseBotAction
+  cases findBotUnit st.units actor with
+  | none => exact hPass
+  | some u =>
+    dsimp only
+    generalize hPick : pickBestStep st actor _ _ none = res
+    cases res with
+    | none => exact hPass
+    | some p =>
+      rcases p with ⟨act, sc⟩
+      exact pickBestStep_valid st actor _ _ none (fun _ _ h => by cases h) act sc hPick
 
 /-- Enforces: INV-BOT-01 -/
 theorem runMatchSteps_preserves_matchId (n : Nat) (st : BattleState) :
@@ -421,8 +644,11 @@ theorem runMatchSteps_preserves_matchId (n : Nat) (st : BattleState) :
       | empty => rfl
       | active entry =>
         dsimp only
-        rw [ih]
-        exact stepWithPassFallback_preserves_matchId st entry.unitId (chooseBotAction st entry.unitId)
+        cases hs : BattleState.step st entry.unitId (chooseBotAction st entry.unitId) with
+        | error _ => rfl
+        | ok st' =>
+          rw [ih st']
+          exact BattleState.step_preserves_matchId st st' entry.unitId _ hs
 
 /-- Enforces: INV-BOT-01 -/
 theorem runMatchSteps_ended_noop (n : Nat) (st : BattleState)

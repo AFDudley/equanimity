@@ -170,6 +170,16 @@ private def BattleTile.toView (t : BattleTile) : TileView :=
   { pos  := hexToDto t.pos
     comp := stoneToDto t.comp }
 
+private def DotTicket.toView (d : DotTicket) : DotTicketView :=
+  let (kind, amt) :=
+    match d.impact with
+    | .damage a => (ImpactKind.damage, a)
+    | .heal a   => (ImpactKind.heal, a)
+  { targetId  := d.targetId
+    kind      := kind
+    amount    := amt
+    remaining := d.remaining }
+
 private def findUnitById : List PlacedUnit → UnitId → Option PlacedUnit
   | [], _id => none
   | u :: us, id =>
@@ -676,31 +686,38 @@ private def activePlacedUnit (st : BattleState) : Option PlacedUnit :=
     | .active entry => findUnitById st.units entry.unitId
   | .attackerWins | .defenderWins | .worldWins => none
 
-private def canTargetEnemy (u e : PlacedUnit) : Bool :=
-  if u.side == e.side then false
+private def canTargetUnit (u t : PlacedUnit) : Bool :=
+  if u.unit.id == t.unit.id then false
   else
-    match unitWeaponKind u.unit with
-    | .bow =>
-      match u.pos.directionTo e.pos with
-      | .ok dir =>
-        match resolveTarget u.pos .bow (.bowVolley dir { head := e.pos, tail := [] }) with
+    let allowedBySide :=
+      if u.side != t.side then true
+      else u.unit.damageMode == .magic && u.unit.primary == t.unit.primary
+    if !allowedBySide then false
+    else
+      match unitWeaponKind u.unit with
+      | .bow =>
+        match u.pos.directionTo t.pos with
+        | .ok dir =>
+          match resolveTarget u.pos .bow (.bowVolley dir { head := t.pos, tail := [] }) with
+          | .ok _ => true
+          | .error _ => false
+        | .error _ => false
+      | wk =>
+        match resolveTarget u.pos wk (.single t.pos) with
         | .ok _ => true
         | .error _ => false
-      | .error _ => false
-    | wk =>
-      match resolveTarget u.pos wk (.single e.pos) with
-      | .ok _ => true
-      | .error _ => false
+
+private def alreadyMovedOrMountedInPly (st : BattleState) (uid : UnitId) : Bool :=
+  match st.phase with
+  | .secondAction pUid .moved   => pUid == uid
+  | .secondAction pUid .mounted => pUid == uid
+  | _ => false
 
 private def computeLegalMoves (st : BattleState) : List HexDto :=
   match activePlacedUnit st with
   | none => []
   | some u =>
-    let alreadyMoved :=
-      match st.phase with
-      | .secondAction uid .moved => uid == u.unit.id
-      | _ => false
-    if alreadyMoved then []
+    if alreadyMovedOrMountedInPly st u.unit.id then []
     else
       (allFieldHexes.filter (fun h =>
         let d := (u.pos.distance h).val
@@ -716,7 +733,19 @@ private def computeLegalTargets (st : BattleState) : List HexDto :=
       | _ => false
     if alreadyTargeted then []
     else
-      (st.units.filter (canTargetEnemy u)).map (fun e => hexToDto e.pos)
+      (st.units.filter (canTargetUnit u)).map (fun e => hexToDto e.pos)
+
+private def computeLegalMounts (st : BattleState) : List HexDto :=
+  match activePlacedUnit st with
+  | none => []
+  | some u =>
+    if alreadyMovedOrMountedInPly st u.unit.id then []
+    else
+      match u.unit with
+      | .scient _ =>
+        (st.units.filter (fun t =>
+          isWildNescient t.unit && (u.pos.distance t.pos).val ≤ 4)).map (fun t => hexToDto t.pos)
+      | .wildNescient _ | .mounted _ _ => []
 
 /-- Project the battle state onto the canonical wire snapshot view pinned to `btSchemaHash`. -/
 def BattleState.toSnapshotView (st : BattleState) : BattleSnapshotView :=
@@ -731,8 +760,10 @@ def BattleState.toSnapshotView (st : BattleState) : BattleSnapshotView :=
     actionQueue  := rotateQueueForActive st
     units        := st.units.map PlacedUnit.toView
     tiles        := st.tiles.map BattleTile.toView
+    dots         := st.dots.map DotTicket.toView
     legalMoves   := computeLegalMoves st
-    legalTargets := computeLegalTargets st }
+    legalTargets := computeLegalTargets st
+    legalMounts  := computeLegalMounts st }
 
 /-! ## 6. Co-located Kernel Proofs (`INV-BT-01`, `INV-BT-02`, `INV-BT-03`) -/
 
