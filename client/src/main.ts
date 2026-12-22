@@ -1,6 +1,6 @@
 import type { NetStoreState } from "./contracts";
 import type { BattleSnapshotView, HexDto, PlyAction } from "./generated/equanimity_wire";
-import { hexDistance, hexKey, stoneWeight } from "./hex/geometry";
+import { directionToHex, hexDistance, hexKey, sextantLineHexes, stoneWeight } from "./hex/geometry";
 import { WebGLHexSurface } from "./hex/renderer";
 import { WebGLJuiceDispatcher } from "./juice/effects";
 import { EquanimityNetClient } from "./net/client";
@@ -62,6 +62,7 @@ function boot(): void {
   });
 
   let selectedUnitId: number | null = null;
+  let hoveredHex: HexDto | null = null;
   let presentedState: NetStoreState = net.getState();
   let lastSnapshot: BattleSnapshotView | null = null;
   let pendingAction: PlyAction | null = null;
@@ -93,16 +94,46 @@ function boot(): void {
     return out;
   };
 
+  const computeImpactPreviewHexes = (snap: BattleSnapshotView): readonly HexDto[] => {
+    const activeId = getActiveUnitId(snap);
+    const actor = activeId !== null ? snap.units.find((u) => u.id === activeId) : undefined;
+    if (actor === undefined || actor.owner !== localPlayerId) return [];
+
+    // 1) Explicit previewed attack action
+    if (pendingAction !== null && pendingAction.tag === "targetSingle") {
+      return actor.weapon === "wand"
+        ? sextantLineHexes(actor.pos, pendingAction.target)
+        : [pendingAction.target];
+    }
+    if (pendingAction !== null && pendingAction.tag === "targetBow") {
+      return pendingAction.targets;
+    }
+
+    // 2) Live hover over any legal target hex -> instant blast-zone preview before clicking!
+    if (hoveredHex !== null) {
+      const hk = hexKey(hoveredHex);
+      const isLegal = snap.legalTargets.some((h) => hexKey(h) === hk);
+      if (isLegal) {
+        return actor.weapon === "wand"
+          ? sextantLineHexes(actor.pos, hoveredHex)
+          : [hoveredHex];
+      }
+    }
+    return [];
+  };
+
   const refreshHighlights = (): void => {
     const snap = presentedState.snapshot;
     if (snap === null || snap.outcome !== "inProgress" || presentationQueue.length > 0) {
       hexSurface.setHighlightedHexes([], "move");
       hexSurface.setHighlightedHexes([], "attack");
       hexSurface.setHighlightedHexes(snap !== null ? computeWeaponRangeHexes(snap) : [], "sextant");
+      hexSurface.setImpactPreviewHexes([]);
       hud.setLocalTurn(false);
       return;
     }
     hexSurface.setHighlightedHexes(computeWeaponRangeHexes(snap), "sextant");
+    hexSurface.setImpactPreviewHexes(computeImpactPreviewHexes(snap));
 
     const activeId = getActiveUnitId(snap);
     const activeUnit = activeId === null ? undefined : snap.units.find((u) => u.id === activeId);
@@ -111,6 +142,7 @@ function boot(): void {
     if (!isLocalTurn) {
       hexSurface.setHighlightedHexes([], "move");
       hexSurface.setHighlightedHexes([], "attack");
+      hexSurface.setImpactPreviewHexes([]);
       return;
     }
     hexSurface.setHighlightedHexes(snap.legalMoves, "move");
@@ -274,7 +306,8 @@ function boot(): void {
     if (actor.weapon === "bow") {
       hexSurface.emitVfx({ tag: "bowVolley", origin: actor.pos, dir: actor.facing, targets: [targetHex] });
     } else if (actor.weapon === "wand") {
-      hexSurface.emitVfx({ tag: "wandSurge", origin: actor.pos, line: [targetHex], element: actor.primary, isHeal: false });
+      const line = sextantLineHexes(actor.pos, targetHex);
+      hexSurface.emitVfx({ tag: "wandSurge", origin: actor.pos, line: line.length > 0 ? line : [targetHex], element: actor.primary, isHeal: false });
     } else if (actor.weapon === "glove") {
       hexSurface.emitVfx({ tag: "gloveEmber", origin: actor.pos, target: targetHex, element: actor.primary });
     } else {
@@ -370,6 +403,8 @@ function boot(): void {
     juice.unlockAudio();
     switch (ev.tag) {
       case "hoverHex":
+        hoveredHex = ev.hex;
+        refreshHighlights();
         return;
       case "selectUnit":
         selectedUnitId = ev.unitId;
@@ -404,16 +439,7 @@ function boot(): void {
     if (actor === undefined || tgt === undefined) return;
     let action: PlyAction = { tag: "targetSingle", target: tgt.pos };
     if (actor.weapon === "bow") {
-      const dx = tgt.pos.x - actor.pos.x;
-      const dy = tgt.pos.y - actor.pos.y;
-      const dz = tgt.pos.z - actor.pos.z;
-      const dir =
-        dz < 0 && dx >= 0 && dy > 0 ? "north"
-        : dx > 0 && dy <= 0 && dz < 0 ? "northeast"
-        : dy < 0 && dx > 0 && dz >= 0 ? "southeast"
-        : dz > 0 && dx <= 0 && dy < 0 ? "south"
-        : dx < 0 && dy >= 0 && dz > 0 ? "southwest"
-        : "northwest";
+      const dir = directionToHex(actor.pos, tgt.pos) ?? "north";
       action = { tag: "targetBow", dir, targets: [tgt.pos] };
     }
     // If already previewing this exact target, 2nd click fires immediately; 1st click previews with green 3D arc!

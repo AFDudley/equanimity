@@ -15,6 +15,7 @@ import {
   HEX_RADIUS,
   MAX_STONE_WEIGHT,
   directionStep,
+  directionToHex,
   hexDistance,
   hexKey,
   hexToPixel,
@@ -333,6 +334,17 @@ void main() {
       float innerFill = 1.0 - smoothstep(0.65, 0.85, dHex);
       vec3 lockGold = vec3(1.00, 0.82, 0.22);
       color = mix(color, lockGold, outerLock * 0.98 + innerFill * 0.26);
+    }
+
+    // LIVE ATTACK IMPACT BLAST ZONE (bit3 = 8): EVERY tile that WILL BE HIT by the previewed/hovered attack!
+    if ((hBits & 8) != 0) {
+      float blastEdge = smoothstep(0.78, 0.90, dHex);
+      float crossHair = (1.0 - smoothstep(0.03, 0.08, abs(vLocal.x))) * step(abs(vLocal.y), 0.42)
+                      + (1.0 - smoothstep(0.03, 0.08, abs(vLocal.y))) * step(abs(vLocal.x), 0.42);
+      vec3 blastCol = vec3(1.00, 0.16, 0.42);
+      vec3 hotCore  = vec3(1.00, 0.82, 0.90);
+      color = mix(color, blastCol, 0.42 + blastEdge * 0.56);
+      color = mix(color, hotCore, clamp(crossHair, 0.0, 1.0) * 0.65);
     }
 
     // Hover / Selected / Preview crisp signal frame (x: 1=hover, 2=selected/active, 3=pending confirm)
@@ -906,6 +918,8 @@ export class WebGLHexSurface implements BattleHexSurface {
     attack: new Map(),
     sextant: new Map(),
   };
+  private readonly impactHexes = new Map<string, HexDto>();
+  private impactOrdered: readonly HexDto[] = [];
 
   private tileList: readonly TileView[] = [];
   private snapshot: BattleSnapshotView | null = null;
@@ -1343,6 +1357,16 @@ export class WebGLHexSurface implements BattleHexSurface {
     this.instanceDirty = true;
   }
 
+  setImpactPreviewHexes(hexes: readonly HexDto[]): void {
+    if (this.destroyed) return;
+    this.impactHexes.clear();
+    for (const h of hexes) {
+      this.impactHexes.set(hexKey(h), h);
+    }
+    this.impactOrdered = hexes;
+    this.instanceDirty = true;
+  }
+
   setHighlightedHexes(hexes: readonly HexDto[], kind: HighlightKind): void {
     if (this.destroyed) return;
     const bucket = this.highlights[kind];
@@ -1413,16 +1437,7 @@ export class WebGLHexSurface implements BattleHexSurface {
     if (inAttack) {
       let action: PlyAction = { tag: "targetSingle", target: hex };
       if (activeUnit !== undefined && activeUnit.weapon === "bow") {
-        const dx = hex.x - activeUnit.pos.x;
-        const dy = hex.y - activeUnit.pos.y;
-        const dz = hex.z - activeUnit.pos.z;
-        const dir: Direction =
-          dz < 0 && dx >= 0 && dy > 0 ? "north"
-          : dx > 0 && dy <= 0 && dz < 0 ? "northeast"
-          : dy < 0 && dx > 0 && dz >= 0 ? "southeast"
-          : dz > 0 && dx <= 0 && dy < 0 ? "south"
-          : dx < 0 && dy >= 0 && dz > 0 ? "southwest"
-          : "northwest";
+        const dir: Direction = directionToHex(activeUnit.pos, hex) ?? "north";
         action = { tag: "targetBow", dir, targets: [hex] };
       }
       this.pendingPreview = { hexKey: key, hex, action };
@@ -1608,7 +1623,8 @@ export class WebGLHexSurface implements BattleHexSurface {
       const hl =
         (this.highlights.move.has(k) ? 1 : 0) |
         (this.highlights.attack.has(k) ? 2 : 0) |
-        (this.highlights.sextant.has(k) ? 4 : 0);
+        (this.highlights.sextant.has(k) ? 4 : 0) |
+        (this.impactHexes.has(k) ? 8 : 0);
 
       let teamRel = 0;
       if (u !== undefined) {
@@ -2039,10 +2055,11 @@ export class WebGLHexSurface implements BattleHexSurface {
 
   private renderTargetReticles(nowMs: number, vp: Float32Array): void {
     const hasTargets = this.highlights.attack.size > 0;
+    const hasImpact = this.impactOrdered.length > 0;
     const hasPreviewTarget =
       this.pendingPreview !== null &&
       (this.pendingPreview.action.tag === "targetSingle" || this.pendingPreview.action.tag === "targetBow");
-    if (!hasTargets && !hasPreviewTarget) return;
+    if (!hasTargets && !hasPreviewTarget && !hasImpact) return;
 
     const gl = this.gl;
     gl.useProgram(this.vfxProg);
@@ -2097,6 +2114,24 @@ export class WebGLHexSurface implements BattleHexSurface {
         gl.bufferData(gl.ARRAY_BUFFER, arr, gl.DYNAMIC_DRAW);
         gl.drawArrays(gl.LINE_STRIP, 0, steps + 1);
       }
+    }
+
+    // Draw live 3D cross-sectional impact wave line across all hexes that WILL BE HIT (e.g., Wand sextantLine!)
+    if (this.impactOrdered.length >= 2) {
+      const arr = new Float32Array(this.impactOrdered.length * 3);
+      for (let i = 0; i < this.impactOrdered.length; i++) {
+        const ih = this.impactOrdered[i]!;
+        const [ix, iz] = hexWorldXZ(ih);
+        const it = this.tileByKey.get(hexKey(ih));
+        const iy = (it !== undefined ? tileHeightFromComp(it.comp) : 0.6) + 0.62;
+        arr[i * 3 + 0] = ix;
+        arr[i * 3 + 1] = iy;
+        arr[i * 3 + 2] = iz;
+      }
+      gl.uniform4f(this.vfxLoc["color"]!, 1.0, 0.22, 0.54, 0.92 * pulse);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.vfxBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, arr, gl.DYNAMIC_DRAW);
+      gl.drawArrays(gl.LINE_STRIP, 0, this.impactOrdered.length);
     }
 
     gl.depthMask(true);

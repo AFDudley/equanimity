@@ -198,6 +198,52 @@ export function nescientFootprintHexes(head: HexDto, facing: Direction): readonl
   return candidates.filter(isInBounds);
 }
 
+/** Exact 1:1 mirror of Lean `Equanimity.Hex.HexCube.directionTo`. */
+export function directionToHex(src: HexDto, dst: HexDto): Direction | null {
+  const x = dst.x - src.x;
+  const y = dst.y - src.y;
+  const z = dst.z - src.z;
+  if (z < 0 && x >= 0 && y > 0) return "north";
+  if (x > 0 && y <= 0 && z < 0) return "northeast";
+  if (y < 0 && x > 0 && z >= 0) return "southeast";
+  if (z > 0 && x <= 0 && y < 0) return "south";
+  if (x < 0 && y >= 0 && z > 0) return "southwest";
+  if (y > 0 && x < 0 && z <= 0) return "northwest";
+  return null;
+}
+
+/** Exact 1:1 mirror of Lean `Equanimity.Hex.HexCube.sextantLine` (Wand cross-sectional AOE wave). */
+export function sextantLineHexes(origin: HexDto, target: HexDto): readonly HexDto[] {
+  const dir = directionToHex(origin, target);
+  if (dir === null) return [];
+  const dx = target.x - origin.x;
+  const dy = target.y - origin.y;
+  const dz = target.z - origin.z;
+  const pval =
+    dir === "north" || dir === "south" ? dz
+    : dir === "northeast" || dir === "southwest" ? dx
+    : dy;
+  const sgn = pval < 0 ? 1 : -1;
+  const steps = Math.abs(pval);
+  const out: HexDto[] = [];
+  for (let i = 0; i <= steps; i++) {
+    const a = sgn * i;
+    const b = -pval - a;
+    const [ox, oz] =
+      dir === "north" || dir === "south" ? [a, pval]
+      : dir === "northeast" || dir === "southwest" ? [pval, b]
+      : [b, a];
+    const hx = origin.x + ox;
+    const hz = origin.z + oz;
+    const hy = -hx - hz;
+    const cand: HexDto = { x: hx, y: hy, z: hz };
+    if (isInBounds(cand)) {
+      out.push(cand);
+    }
+  }
+  return out;
+}
+
 export function elementColor(elem: Element): number {
   return ELEMENT_COLORS[elem];
 }
