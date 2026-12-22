@@ -47,6 +47,8 @@ const HUD_CSS = `
 
   position: fixed;
   inset: 0;
+  height: 100vh;
+  height: 100dvh;
   z-index: 40;
   display: grid;
   grid-template-rows: auto 1fr auto;
@@ -1066,29 +1068,146 @@ const HUD_CSS = `
   color: var(--eq-void);
 }
 
+.eq-hud-quick-targets {
+  display: contents;
+}
+
+.eq-hud-rail-toggle {
+  display: none;
+  appearance: none;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  border: 1px solid var(--eq-border-strong);
+  background: #0C0D10;
+  color: var(--eq-accent-cyan);
+  font: inherit;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  min-height: 26px;
+  padding: 4px 9px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  touch-action: manipulation;
+}
+.eq-hud-rail-toggle[data-open="true"] {
+  background: var(--eq-accent-cyan);
+  border-color: var(--eq-accent-cyan);
+  color: var(--eq-void);
+}
+
+.eq-hud-rail-close {
+  display: none;
+  appearance: none;
+  border: 1px solid var(--eq-border-strong);
+  background: #0C0D10;
+  color: var(--eq-text);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
 .eq-hud-root [hidden] {
   display: none !important;
 }
 
-@media (max-width: 768px) {
+@media (max-width: 768px), (max-height: 540px) {
   .eq-hud-root {
     gap: 6px;
-    padding: max(6px, env(safe-area-inset-top)) max(6px, env(safe-area-inset-right)) max(6px, env(safe-area-inset-bottom)) max(6px, env(safe-area-inset-left));
+    padding: max(6px, env(safe-area-inset-top)) max(6px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom)) max(6px, env(safe-area-inset-left));
   }
 
-  .eq-hud-queue-chip {
-    min-height: 36px;
-    padding: 5px 10px;
+  .eq-hud-topbar {
+    padding: 5px 8px;
+    gap: 4px;
+  }
+
+  .eq-hud-status-row {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+    gap: 5px;
+  }
+  .eq-hud-status-row::-webkit-scrollbar {
+    display: none;
+  }
+  .eq-hud-status-row > * {
+    flex-shrink: 0;
+  }
+
+  .eq-hud-rail-toggle {
+    display: inline-flex;
   }
 
   .eq-hud-middle {
+    position: relative;
     align-items: flex-end;
-    justify-content: stretch;
+    justify-content: flex-start;
   }
 
+  .eq-hud-right-rail {
+    display: none;
+  }
+  .eq-hud-right-rail[data-drawer-open="true"] {
+    display: flex;
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: min(280px, 86vw);
+    max-height: 100%;
+    overflow-y: auto;
+    z-index: 45;
+    background: rgba(5, 5, 7, 0.96);
+    border: 1px solid var(--eq-border-strong);
+    padding: 4px;
+  }
+  .eq-hud-right-rail[data-drawer-open="true"] .eq-hud-rail-close {
+    display: inline-flex;
+  }
+
+  .eq-hud-bottom-stack {
+    width: 100%;
+    align-items: stretch;
+  }
+
+  .eq-hud-preview-strip {
+    width: 100%;
+    flex-wrap: nowrap;
+    justify-content: flex-start;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+  .eq-hud-preview-strip::-webkit-scrollbar {
+    display: none;
+  }
+  .eq-hud-preview-strip > * {
+    flex-shrink: 0;
+  }
+
+  .eq-hud-btn {
+    min-height: 44px;
+    padding: 8px 10px;
+  }
+
+  .eq-hud-queue-chip {
+    min-height: 32px;
+    padding: 4px 9px;
+  }
+}
+
+@media (max-width: 768px) {
   .eq-hud-inspector {
     width: 100%;
-    max-height: 40vh;
+    max-height: 38dvh;
   }
 
   .eq-hud-sheet-grip {
@@ -1102,6 +1221,30 @@ const HUD_CSS = `
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 
+  .eq-hud-quick-targets {
+    grid-column: 1 / -1;
+    display: flex;
+    flex-wrap: nowrap;
+    gap: 1px;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+    background: var(--eq-border);
+  }
+  .eq-hud-quick-targets::-webkit-scrollbar {
+    display: none;
+  }
+  .eq-hud-quick-targets:empty {
+    display: none;
+  }
+
+  .eq-hud-btn-attack-quick {
+    flex: 1 0 auto;
+    white-space: nowrap;
+    min-height: 44px;
+    padding: 8px 12px;
+  }
+
   .eq-hud-btn {
     min-height: 44px;
     min-width: 0;
@@ -1111,6 +1254,28 @@ const HUD_CSS = `
   .eq-hud-btn-confirm {
     grid-column: 1 / -1;
     min-width: 0;
+  }
+}
+
+@media (max-height: 540px) and (min-width: 769px) {
+  .eq-hud-inspector {
+    width: 248px;
+    max-height: 52dvh;
+  }
+
+  .eq-hud-actionbar {
+    width: 100%;
+    flex-wrap: nowrap;
+    justify-content: flex-end;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .eq-hud-actionbar::-webkit-scrollbar {
+    display: none;
+  }
+  .eq-hud-actionbar .eq-hud-btn {
+    flex-shrink: 0;
+    white-space: nowrap;
   }
 }
 `;
@@ -1138,8 +1303,12 @@ export class DomBattleHud implements BattleHudSurface {
   private readonly worldHpLayerEl: HTMLDivElement;
   private readonly worldPopupLayerEl: HTMLDivElement;
   private readonly worldHpNodes = new Map<number, HTMLDivElement>();
+  private readonly rightRailEl: HTMLDivElement;
+  private readonly railToggleBtn: HTMLButtonElement;
+  private readonly railCloseBtn: HTMLButtonElement;
   private readonly rosterListEl: HTMLDivElement;
   private readonly logListEl: HTMLDivElement;
+  private railDrawerOpen = false;
 
   private readonly statusRowEl: HTMLDivElement;
   private readonly connPillEl: HTMLSpanElement;
@@ -1228,6 +1397,22 @@ export class DomBattleHud implements BattleHudSurface {
       this.dismissedRefusal = this.lastState.lastRefusal;
     }
     this.toastEl.hidden = true;
+  };
+
+  private readonly setRailDrawerOpen = (open: boolean): void => {
+    this.railDrawerOpen = open;
+    this.rightRailEl.dataset["drawerOpen"] = open ? "true" : "false";
+    this.railToggleBtn.dataset["open"] = open ? "true" : "false";
+    this.railToggleBtn.setAttribute("aria-expanded", open ? "true" : "false");
+    this.railToggleBtn.textContent = open ? "× Roster / Log" : "Roster / Log";
+  };
+
+  private readonly handleToggleRail = (): void => {
+    this.setRailDrawerOpen(!this.railDrawerOpen);
+  };
+
+  private readonly handleCloseRail = (): void => {
+    this.setRailDrawerOpen(false);
   };
 
   private readonly handleQueueClick = (event: MouseEvent): void => {
@@ -1330,6 +1515,16 @@ export class DomBattleHud implements BattleHudSurface {
     this.stallTurnsEl.textContent = "Stall turns 0/4";
 
     statusRow.appendChild(this.connPillEl);
+
+    this.railToggleBtn = document.createElement("button");
+    this.railToggleBtn.type = "button";
+    this.railToggleBtn.className = "eq-hud-rail-toggle";
+    this.railToggleBtn.dataset["open"] = "false";
+    this.railToggleBtn.setAttribute("aria-expanded", "false");
+    this.railToggleBtn.textContent = "Roster / Log";
+    this.railToggleBtn.addEventListener("click", this.handleToggleRail);
+    statusRow.appendChild(this.railToggleBtn);
+
     statusRow.appendChild(this.seqPillEl);
     statusRow.appendChild(this.fieldPillEl);
     statusRow.appendChild(this.phasePillEl);
@@ -1451,20 +1646,39 @@ export class DomBattleHud implements BattleHudSurface {
     middle.className = "eq-hud-middle";
 
     this.inspector = new UnitInspectorPanel();
-    if (window.matchMedia("(max-width: 768px)").matches) {
+    if (window.matchMedia("(max-width: 768px), (max-height: 540px)").matches) {
       this.inspector.setCollapsed(true);
     }
     middle.appendChild(this.inspector.element);
 
-    // Right rail: All-Units Squad Roster + Live Combat Log
+    // Right rail: All-Units Squad Roster + Live Combat Log (collapses to toggle drawer on mobile)
     const rightRail = document.createElement("div");
     rightRail.className = "eq-hud-right-rail";
+    rightRail.dataset["drawerOpen"] = "false";
+    this.rightRailEl = rightRail;
 
     const rosterPanel = document.createElement("section");
     rosterPanel.className = "eq-hud-panel";
     const rosterHead = document.createElement("div");
     rosterHead.className = "eq-hud-panel-head";
-    rosterHead.innerHTML = `<span>SQUAD ROSTER</span><span>HP</span>`;
+    const rosterHeadTitle = document.createElement("span");
+    rosterHeadTitle.textContent = "SQUAD ROSTER";
+    const rosterHeadRight = document.createElement("span");
+    rosterHeadRight.style.display = "inline-flex";
+    rosterHeadRight.style.alignItems = "center";
+    rosterHeadRight.style.gap = "8px";
+    const rosterHpLabel = document.createElement("span");
+    rosterHpLabel.textContent = "HP";
+    this.railCloseBtn = document.createElement("button");
+    this.railCloseBtn.type = "button";
+    this.railCloseBtn.className = "eq-hud-rail-close";
+    this.railCloseBtn.setAttribute("aria-label", "Close roster and combat log");
+    this.railCloseBtn.textContent = "×";
+    this.railCloseBtn.addEventListener("click", this.handleCloseRail);
+    rosterHeadRight.appendChild(rosterHpLabel);
+    rosterHeadRight.appendChild(this.railCloseBtn);
+    rosterHead.appendChild(rosterHeadTitle);
+    rosterHead.appendChild(rosterHeadRight);
     this.rosterListEl = document.createElement("div");
     this.rosterListEl.className = "eq-hud-roster-list";
     rosterPanel.appendChild(rosterHead);
@@ -1499,7 +1713,7 @@ export class DomBattleHud implements BattleHudSurface {
     actionBar.setAttribute("aria-label", "Battle actions");
 
     this.quickTargetsWrap = document.createElement("div");
-    this.quickTargetsWrap.style.display = "contents";
+    this.quickTargetsWrap.className = "eq-hud-quick-targets";
     actionBar.appendChild(this.quickTargetsWrap);
 
     this.confirmBtn = document.createElement("button");
@@ -1770,17 +1984,20 @@ export class DomBattleHud implements BattleHudSurface {
         }
         qb.textContent = `⊕ Attack #${tgt.id} ${tgt.weapon.toUpperCase()}${summary}`;
 
-        qb.addEventListener("mouseenter", () => {
+        qb.addEventListener("pointerenter", (ev: PointerEvent) => {
+          if (ev.pointerType === "touch") return;
           this.hoveredQuickTargetId = tgt.id;
           for (const l of this.hoverQuickTargetListeners) l(tgt.id);
         });
-        qb.addEventListener("mouseleave", () => {
+        qb.addEventListener("pointerleave", (ev: PointerEvent) => {
+          if (ev.pointerType === "touch") return;
           if (this.hoveredQuickTargetId === tgt.id) {
             this.hoveredQuickTargetId = null;
             for (const l of this.hoverQuickTargetListeners) l(null);
           }
         });
         qb.addEventListener("focus", () => {
+          if (!qb.matches(":focus-visible")) return;
           this.hoveredQuickTargetId = tgt.id;
           for (const l of this.hoverQuickTargetListeners) l(tgt.id);
         });
@@ -2203,6 +2420,8 @@ export class DomBattleHud implements BattleHudSurface {
     this.retreatBtn.removeEventListener("click", this.handleRetreatClick);
     this.surrenderBtn.removeEventListener("click", this.handleSurrenderClick);
     this.toastDismissBtn.removeEventListener("click", this.handleDismissToast);
+    this.railToggleBtn.removeEventListener("click", this.handleToggleRail);
+    this.railCloseBtn.removeEventListener("click", this.handleCloseRail);
     this.queueListEl.removeEventListener("click", this.handleQueueClick);
 
     this.actionListeners.clear();

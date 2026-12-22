@@ -23,15 +23,32 @@ interface PendingLocalActionMeta {
   readonly action: PlyAction;
 }
 
+function registerServiceWorker(): void {
+  if (!("serviceWorker" in navigator)) {
+    return;
+  }
+  const register = (): void => {
+    navigator.serviceWorker.register("/sw.js").catch(() => undefined);
+  };
+  if (document.readyState === "complete") {
+    register();
+  } else {
+    window.addEventListener("load", register, { once: true });
+  }
+}
+
 function boot(): void {
+  registerServiceWorker();
+
   const root = document.getElementById("app");
   if (root === null) {
     return;
   }
 
   root.style.position = "relative";
-  root.style.width = "100vw";
+  root.style.width = "100%";
   root.style.height = "100vh";
+  root.style.height = "100dvh";
   root.style.margin = "0";
   root.style.overflow = "hidden";
   root.style.background = "#050507";
@@ -540,6 +557,7 @@ function boot(): void {
         refreshHighlights();
         return;
       case "selectUnit":
+        pendingAction = null;
         selectedUnitId = ev.unitId;
         refreshHighlights();
         refreshHud();
@@ -598,6 +616,7 @@ function boot(): void {
     if (samePreview) {
       submitPlyAction(action);
     } else {
+      hoveredQuickTargetId = null;
       pendingAction = action;
       hexSurface.previewActionOnHex(tgt.pos, action);
       refreshHighlights();

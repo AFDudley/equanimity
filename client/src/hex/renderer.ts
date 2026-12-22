@@ -944,7 +944,9 @@ export class WebGLHexSurface implements BattleHexSurface {
   private lastFrameTs = performance.now();
   private destroyed = false;
 
-  // Pointer interaction state
+  // Pointer & multi-touch interaction state
+  private readonly activePointers = new Map<number, { x: number; y: number }>();
+  private lastPinchDist: number | null = null;
   private pointerDown = false;
   private dragged = false;
   private downX = 0;
@@ -955,6 +957,7 @@ export class WebGLHexSurface implements BattleHexSurface {
   private readonly handlePointerDown: (e: PointerEvent) => void;
   private readonly handlePointerMove: (e: PointerEvent) => void;
   private readonly handlePointerUp: (e: PointerEvent) => void;
+  private readonly handlePointerCancel: (e: PointerEvent) => void;
   private readonly handleWheel: (e: WheelEvent) => void;
   private readonly handleKeyDown: (e: KeyboardEvent) => void;
 
@@ -1086,30 +1089,75 @@ export class WebGLHexSurface implements BattleHexSurface {
 
     this.initEmptyBoard();
 
+    const computePinchDistance = (): number | null => {
+      if (this.activePointers.size < 2) return null;
+      const it = this.activePointers.values();
+      const p0 = it.next().value;
+      const p1 = it.next().value;
+      if (p0 === undefined || p1 === undefined) return null;
+      return Math.hypot(p1.x - p0.x, p1.y - p0.y);
+    };
+
     this.handlePointerDown = (e: PointerEvent): void => {
-      if (e.button !== 0) return;
-      this.canvas.setPointerCapture(e.pointerId);
-      this.pointerDown = true;
-      this.dragged = false;
-      this.downX = this.lastX = e.clientX;
-      this.downY = this.lastY = e.clientY;
-      this.canvas.style.cursor = "grabbing";
+      if (e.pointerType === "mouse" && e.button !== 0) return;
+      try {
+        this.canvas.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore synthetic or already-released pointer capture errors
+      }
+      this.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+      if (this.activePointers.size === 1) {
+        this.pointerDown = true;
+        this.dragged = false;
+        this.downX = this.lastX = e.clientX;
+        this.downY = this.lastY = e.clientY;
+        this.lastPinchDist = null;
+        this.canvas.style.cursor = "grabbing";
+      } else {
+        // 2+ active pointers: enter pinch-to-zoom and lock dragged=true so lifting never clicks a hex
+        this.pointerDown = true;
+        this.dragged = true;
+        this.lastPinchDist = computePinchDistance();
+      }
     };
 
     this.handlePointerMove = (e: PointerEvent): void => {
-      if (this.pointerDown) {
-        const dx = e.clientX - this.lastX;
-        const dy = e.clientY - this.lastY;
-        if (Math.hypot(e.clientX - this.downX, e.clientY - this.downY) > 6) {
+      if (this.activePointers.has(e.pointerId)) {
+        this.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+        if (this.activePointers.size >= 2) {
           this.dragged = true;
+          const dist = computePinchDistance();
+          if (dist !== null && this.lastPinchDist !== null && this.lastPinchDist > 4 && dist > 4) {
+            const ratio = dist / this.lastPinchDist;
+            this.zoom = Math.max(0.75, Math.min(3.4, this.zoom * ratio));
+          }
+          if (dist !== null) {
+            this.lastPinchDist = dist;
+          }
+          return;
         }
-        if (this.dragged) {
-          this.yaw = ((this.yaw - dx * 0.42 + 180) % 360 + 360) % 360 - 180;
-          this.pitch = Math.max(14, Math.min(90, this.pitch + dy * 0.34));
-          this.targetPitch = this.pitch;
+
+        if (this.pointerDown) {
+          const dx = e.clientX - this.lastX;
+          const dy = e.clientY - this.lastY;
+          const dragThreshold = e.pointerType === "touch" ? 9 : 6;
+          if (Math.hypot(e.clientX - this.downX, e.clientY - this.downY) > dragThreshold) {
+            this.dragged = true;
+          }
+          if (this.dragged) {
+            this.yaw = ((this.yaw - dx * 0.42 + 180) % 360 + 360) % 360 - 180;
+            this.pitch = Math.max(14, Math.min(90, this.pitch + dy * 0.34));
+            this.targetPitch = this.pitch;
+          }
+          this.lastX = e.clientX;
+          this.lastY = e.clientY;
         }
-        this.lastX = e.clientX;
-        this.lastY = e.clientY;
+        return;
+      }
+
+      if (e.pointerType === "touch" || this.activePointers.size > 0) {
         return;
       }
       if (e.target !== this.canvas) {
@@ -1129,24 +1177,67 @@ export class WebGLHexSurface implements BattleHexSurface {
       }
     };
 
-    this.handlePointerUp = (e: PointerEvent): void => {
-      if (!this.pointerDown) return;
-      this.pointerDown = false;
-      this.canvas.style.cursor = "grab";
-      if (!this.dragged) {
-        if (e.target !== this.canvas) {
-        if (this.hoveredKey !== null) {
-          this.hoveredKey = null;
-          this.instanceDirty = true;
-          this.emit({ tag: "hoverHex", hex: null });
+    const finishPointer = (e: PointerEvent, cancelled: boolean): void => {
+      if (!this.activePointers.has(e.pointerId)) return;
+      this.activePointers.delete(e.pointerId);
+      if (this.canvas.hasPointerCapture(e.pointerId)) {
+        try {
+          this.canvas.releasePointerCapture(e.pointerId);
+        } catch {
+          // Ignore already-released pointer capture
+        }
+      }
+
+      if (cancelled) {
+        this.dragged = true;
+      }
+
+      if (this.activePointers.size >= 2) {
+        this.dragged = true;
+        this.lastPinchDist = computePinchDistance();
+        return;
+      }
+
+      if (this.activePointers.size === 1) {
+        // Transitioning from 2-finger pinch back to 1 finger: re-anchor without camera jump or tap click
+        this.lastPinchDist = null;
+        this.dragged = true;
+        const remaining = this.activePointers.values().next().value;
+        if (remaining !== undefined) {
+          this.lastX = remaining.x;
+          this.lastY = remaining.y;
         }
         return;
       }
-      const hex = this.pickHexAtClient(e.clientX, e.clientY);
+
+      const wasDragged = this.dragged;
+      this.pointerDown = false;
+      this.dragged = false;
+      this.lastPinchDist = null;
+      this.canvas.style.cursor = "grab";
+
+      if (!cancelled && !wasDragged) {
+        if (e.target !== this.canvas) {
+          if (this.hoveredKey !== null) {
+            this.hoveredKey = null;
+            this.instanceDirty = true;
+            this.emit({ tag: "hoverHex", hex: null });
+          }
+          return;
+        }
+        const hex = this.pickHexAtClient(e.clientX, e.clientY);
         if (hex !== null) {
           this.handleHexClick(hex);
         }
       }
+    };
+
+    this.handlePointerUp = (e: PointerEvent): void => {
+      finishPointer(e, false);
+    };
+
+    this.handlePointerCancel = (e: PointerEvent): void => {
+      finishPointer(e, true);
     };
 
     this.handleWheel = (e: WheelEvent): void => {
@@ -1165,6 +1256,7 @@ export class WebGLHexSurface implements BattleHexSurface {
     this.canvas.addEventListener("pointerdown", this.handlePointerDown);
     window.addEventListener("pointermove", this.handlePointerMove);
     window.addEventListener("pointerup", this.handlePointerUp);
+    window.addEventListener("pointercancel", this.handlePointerCancel);
     this.canvas.addEventListener("wheel", this.handleWheel, { passive: false });
     window.addEventListener("keydown", this.handleKeyDown);
 
@@ -1424,8 +1516,10 @@ export class WebGLHexSurface implements BattleHexSurface {
     this.canvas.removeEventListener("pointerdown", this.handlePointerDown);
     window.removeEventListener("pointermove", this.handlePointerMove);
     window.removeEventListener("pointerup", this.handlePointerUp);
+    window.removeEventListener("pointercancel", this.handlePointerCancel);
     this.canvas.removeEventListener("wheel", this.handleWheel);
     window.removeEventListener("keydown", this.handleKeyDown);
+    this.activePointers.clear();
     this.listeners.clear();
     this.canvas.remove();
   }
