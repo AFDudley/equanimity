@@ -1,6 +1,6 @@
 {
   "name": "equanimity-client",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -8,9 +8,7 @@
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit"
   },
-  "dependencies": {
-    "pixi.js": "^8.9.2"
-  },
+  "dependencies": {},
   "devDependencies": {
     "typescript": "^5.8.2",
     "vite": "^6.2.0"

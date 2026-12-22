@@ -1,34 +1,35 @@
-import { Application, Container, Graphics, Text, type Ticker } from "pixi.js";
-import type { BattleHexSurface, HexInteractionEvent } from "../contracts";
+import type { BattleHexSurface, HexInteractionEvent, JuiceEvent } from "../contracts";
 import type {
   BattleSnapshotView,
   BattleUnitView,
+  Direction,
+  Element,
   HexDto,
   PlyAction,
+  StoneDto,
+  TileView,
+  WeaponKind,
 } from "../generated/equanimity_wire";
-import { HexCamera } from "./camera";
 import {
+  HEX_RADIUS,
   MAX_STONE_WEIGHT,
-  darkenColor,
-  directionAngleRad,
-  elementColor,
-  hexCornerPoints,
+  directionStep,
+  hexDistance,
   hexKey,
   hexToPixel,
-  lightenColor,
   nescientFootprintHexes,
   pixelToHex,
-  stoneToColor,
   stoneWeight,
-  type Point2D,
 } from "./geometry";
 
 export type HighlightKind = "move" | "attack" | "sextant";
+export type CameraPreset = "flat" | "iso" | "horizon";
+export type SunPreset = "horizon" | "front" | "zenith";
+export type RetroMode = "hd" | "n64_240" | "snes_224" | "snes_hi";
 
-export interface PixiHexSurfaceOptions {
+export interface WebGLHexSurfaceOptions {
   readonly container: HTMLElement;
-  readonly hexSize?: number;
-  readonly backgroundColor?: number;
+  readonly baseAssetUrl?: string;
 }
 
 interface PendingPreview {
@@ -37,487 +38,1207 @@ interface PendingPreview {
   readonly action: PlyAction;
 }
 
-const DEFAULT_HEX_SIZE = 34;
-const DEFAULT_BACKGROUND_COLOR = 0x0f141c;
-
-const HIGHLIGHT_STYLES: Readonly<Record<HighlightKind, { readonly fill: number; readonly fillAlpha: number; readonly stroke: number; readonly strokeAlpha: number }>> = {
-  move: { fill: 0x2dd4bf, fillAlpha: 0.28, stroke: 0x5eead4, strokeAlpha: 0.92 },
-  attack: { fill: 0xf43f5e, fillAlpha: 0.3, stroke: 0xfda4af, strokeAlpha: 0.95 },
-  sextant: { fill: 0xf59e0b, fillAlpha: 0.26, stroke: 0xfcd34d, strokeAlpha: 0.95 },
-};
-
-const SIDE_ACCENT: Readonly<Record<BattleUnitView["side"], number>> = {
-  attacker: 0xf5d08a,
-  defender: 0xa8d8ff,
-};
-
-function hpRatioColor(ratio: number): number {
-  if (ratio >= 0.6) {
-    return 0x4ade80;
-  }
-  if (ratio >= 0.3) {
-    return 0xfbbf24;
-  }
-  return 0xf87171;
+interface LoadedMesh {
+  readonly vao: WebGLVertexArrayObject;
+  readonly vertCount: number;
+  readonly worldScale: boolean;
+  readonly saddleY: number;
+  readonly bMin: readonly [number, number, number];
+  readonly bSize: readonly [number, number, number];
 }
 
-function regularHexPoints(cx: number, cy: number, radius: number): Point2D[] {
-  const [p0, p1, p2, p3, p4, p5] = hexCornerPoints(cx, cy, radius);
-  return [p0, p1, p2, p3, p4, p5];
+interface UnitAnimState {
+  wx: number;
+  wy: number;
+  wz: number;
+  facingRad: number;
 }
 
-function rotatePoint(cx: number, cy: number, localX: number, localY: number, angleRad: number): Point2D {
-  const c = Math.cos(angleRad);
-  const s = Math.sin(angleRad);
-  return {
-    x: cx + localX * c - localY * s,
-    y: cy + localX * s + localY * c,
+interface ActiveVfx {
+  readonly kind: "arc" | "beam" | "ring" | "slash";
+  readonly points: readonly (readonly [number, number, number])[];
+  readonly color: readonly [number, number, number];
+  readonly startMs: number;
+  readonly durationMs: number;
+}
+
+const SQRT3 = Math.sqrt(3);
+
+const ELEM_RGB: Readonly<Record<Element, readonly [number, number, number]>> = {
+  earth: [1.00, 0.78, 0.16],
+  fire:  [1.00, 0.20, 0.54],
+  wind:  [0.18, 0.96, 0.62],
+  ice:   [0.14, 0.80, 1.00],
+};
+
+const EATON_PLATES: Readonly<Record<Element, readonly [number, number, number]>> = {
+  earth: [0.48, 0.40, 0.02],
+  fire:  [0.46, 0.04, 0.30],
+  wind:  [0.04, 0.42, 0.18],
+  ice:   [0.02, 0.14, 0.50],
+};
+
+const NESCIENT_MESH_BY_ELEM: Readonly<Record<Element, string>> = {
+  earth: "09_earth_bear",
+  fire:  "10_fire_panther",
+  wind:  "11_wind_hawk",
+  ice:   "12_ice_stag",
+};
+
+const ALL_MESH_IDS: readonly string[] = [
+  "01_sword_female", "02_sword_male",
+  "03_bow_female",   "04_bow_male",
+  "05_glove_female", "06_glove_male",
+  "07_wand_female",  "08_wand_male",
+  "09_earth_bear",   "10_fire_panther",
+  "11_wind_hawk",    "12_ice_stag",
+  "nescient_pad",
+];
+
+function scientMeshId(weapon: WeaponKind, unitId: number): string {
+  const female = (unitId % 2) === 0;
+  switch (weapon) {
+    case "sword": return female ? "01_sword_female" : "02_sword_male";
+    case "bow":   return female ? "03_bow_female"   : "04_bow_male";
+    case "glove": return female ? "05_glove_female" : "06_glove_male";
+    case "wand":  return female ? "07_wand_female"  : "08_wand_male";
+  }
+}
+
+function elemIndex(e: Element): number {
+  return e === "earth" ? 0 : e === "fire" ? 1 : e === "wind" ? 2 : 3;
+}
+
+function dirFacingRad(dir: Direction): number {
+  const s = directionStep(dir);
+  const p = hexToPixel(s, 1.0);
+  return Math.atan2(p.x, p.y);
+}
+
+function tileHeightFromComp(comp: StoneDto, heightScale = 1.2): number {
+  const w = stoneWeight(comp);
+  if (w <= 0) return 0.04;
+  return 0.14 + Math.pow(w / MAX_STONE_WEIGHT, 1.22) * 1.95 * heightScale;
+}
+
+function tileBounceRGB(comp: StoneDto): [number, number, number] {
+  const e = Math.pow(comp.earth / 255, 0.88);
+  const f = Math.pow(comp.fire / 255, 0.88);
+  const w = Math.pow(comp.wind / 255, 0.88);
+  const i = Math.pow(comp.ice / 255, 0.88);
+  return [
+    Math.min(1, EATON_PLATES.earth[0] * e + EATON_PLATES.fire[0] * f + EATON_PLATES.wind[0] * w + EATON_PLATES.ice[0] * i),
+    Math.min(1, EATON_PLATES.earth[1] * e + EATON_PLATES.fire[1] * f + EATON_PLATES.wind[1] * w + EATON_PLATES.ice[1] * i),
+    Math.min(1, EATON_PLATES.earth[2] * e + EATON_PLATES.fire[2] * f + EATON_PLATES.wind[2] * w + EATON_PLATES.ice[2] * i),
+  ];
+}
+
+function hexWorldXZ(hex: HexDto): [number, number] {
+  const p = hexToPixel(hex, 1.0);
+  return [p.x, p.y];
+}
+
+function angleDelta(from: number, to: number): number {
+  let d = (to - from) % (Math.PI * 2);
+  if (d > Math.PI) d -= Math.PI * 2;
+  if (d < -Math.PI) d += Math.PI * 2;
+  return d;
+}
+
+// ============================================================================
+// GLSL ES 3.00 Shaders (Locked Full HD Optical-Monolith + Dark Hex Globe)
+// ============================================================================
+const HEX_VS = `#version 300 es
+precision highp float;
+layout(location=0) in vec3 aPos;
+layout(location=1) in vec3 aNorm;
+layout(location=2) in vec2 aLocal;
+layout(location=3) in float aIsTop;
+layout(location=4) in vec3 aInstPosH;
+layout(location=5) in vec4 aInstComp;
+layout(location=6) in vec4 aInstFlags; // x=select/hover/preview, y=highlight(0 none,1 move,2 attack,3 sextant), z=unitSide(-1 atk,0 none,+1 def), w=unitElem(0..3)
+
+uniform mat4 uViewProj;
+uniform float uRadius;
+
+out vec3 vWorld;
+out vec3 vNorm;
+out vec2 vLocal;
+out float vIsTop;
+out float vYNorm;
+out vec4 vComp;
+out vec4 vFlags;
+
+void main() {
+  vec3 world = vec3(
+    aInstPosH.x + aPos.x * uRadius,
+    aPos.y * aInstPosH.z,
+    aInstPosH.y + aPos.z * uRadius
+  );
+  vWorld = world;
+  vNorm = aNorm;
+  vLocal = aLocal;
+  vIsTop = aIsTop;
+  vYNorm = aPos.y;
+  vComp = aInstComp;
+  vFlags = aInstFlags;
+  gl_Position = uViewProj * vec4(world, 1.0);
+}`;
+
+const HEX_FS = `#version 300 es
+precision highp float;
+in vec3 vWorld;
+in vec3 vNorm;
+in vec2 vLocal;
+in float vIsTop;
+in float vYNorm;
+in vec4 vComp;
+in vec4 vFlags;
+
+uniform vec3 uColE;
+uniform vec3 uColF;
+uniform vec3 uColW;
+uniform vec3 uColI;
+uniform float uBoardDim;
+uniform float uDistFactor;
+uniform vec3 uSunDir;
+uniform vec3 uSunCol;
+uniform vec3 uSkyCol;
+uniform vec3 uEyePos;
+
+out vec4 fragColor;
+
+float hexNormDist(vec2 p) {
+  vec2 a = abs(p);
+  return max(a.x, 0.5 * a.x + 0.8660254 * a.y) / 0.8660254;
+}
+
+void main() {
+  vec3 baseAdd = clamp(
+    uColE * pow(vComp.x, 0.88) +
+    uColF * pow(vComp.y, 0.88) +
+    uColW * pow(vComp.z, 0.88) +
+    uColI * pow(vComp.w, 0.88),
+    0.0, 1.0
+  );
+
+  vec3 color;
+  if (vIsTop > 0.5) {
+    float off = 0.08;
+    vec2 dirs[4];
+    dirs[0] = vec2(-0.7071,  0.7071);
+    dirs[1] = vec2(-0.7071, -0.7071);
+    dirs[2] = vec2( 0.7071, -0.7071);
+    dirs[3] = vec2( 0.7071,  0.7071);
+    vec3 cols[4]; cols[0] = uColE; cols[1] = uColF; cols[2] = uColW; cols[3] = uColI;
+    float vals[4]; vals[0] = vComp.x; vals[1] = vComp.y; vals[2] = vComp.z; vals[3] = vComp.w;
+
+    vec3 acc = vec3(0.015, 0.015, 0.022);
+    for (int k = 0; k < 4; k++) {
+      if (vals[k] <= 0.002) continue;
+      float d = hexNormDist(vLocal - dirs[k] * off * (0.40 + 0.60 * vals[k]));
+      float inside = 1.0 - smoothstep(0.935, 0.965, d);
+      acc += cols[k] * pow(vals[k], 0.88) * inside;
+    }
+
+    float ang = atan(vLocal.y, vLocal.x) + 0.52359877;
+    float parity = mod(floor(mod(ang, 6.2831853) / 1.04719755), 2.0);
+    acc *= mix(0.86, 1.04, parity);
+
+    float dHex = hexNormDist(vLocal);
+    float rim = smoothstep(0.955, 0.99, dHex);
+    color = mix(acc, vec3(0.92, 0.91, 0.88) * 0.45, rim * 0.65);
+
+    vec3 viewV = normalize(uEyePos - vWorld);
+    vec3 halfH = normalize(uSunDir + viewV);
+    float topSpec = pow(max(0.0, dot(vec3(0.0, 1.0, 0.0), halfH)), 22.0);
+    color = color * (0.86 + 0.22 * clamp(uSunDir.y * 1.4, 0.0, 1.0)) + uSunCol * topSpec * 0.14;
+    color *= uBoardDim;
+
+    // Tactical Lean-authoritative highlights: 1=move(cyan), 2=attack(vermilion), 3=sextant(amber)
+    if (vFlags.y > 0.5) {
+      vec3 hCol = (vFlags.y < 1.5) ? vec3(0.00, 0.90, 1.00)
+                : (vFlags.y < 2.5) ? vec3(1.00, 0.18, 0.22)
+                :                    vec3(1.00, 0.64, 0.12);
+      float lr = smoothstep(0.80, 0.91, dHex);
+      color = mix(color, hCol, 0.14 + lr * 0.80);
+    }
+
+    // Occupied-tile Contact Moat + directional sun cast shadow + elemental/side beacon ring
+    if (abs(vFlags.z) > 0.5) {
+      vec3 uCol = (vFlags.w < 0.5) ? vec3(1.00, 0.78, 0.16)
+                : (vFlags.w < 1.5) ? vec3(1.00, 0.22, 0.54)
+                : (vFlags.w < 2.5) ? vec3(0.18, 0.96, 0.62)
+                :                    vec3(0.14, 0.82, 1.00);
+      vec2 sunXZ = normalize(uSunDir.xz + vec2(1e-4, 0.0));
+      float shadOff = clamp(0.28 * (1.0 - uSunDir.y * 0.6), 0.06, 0.30);
+      float castShad = 1.0 - smoothstep(0.32, 0.76, hexNormDist(vLocal + sunXZ * shadOff));
+      float baseAO = 1.0 - smoothstep(0.36, 0.74, dHex);
+      float darkMoat = max(baseAO * 0.76, castShad * 0.82);
+      color = mix(color, vec3(0.018, 0.020, 0.030), darkMoat * (0.84 + 0.12 * uDistFactor));
+
+      float spill = 1.0 - smoothstep(0.12, 0.52, length(vLocal));
+      color += uCol * spill * 0.22;
+
+      float rw = 0.055 + 0.045 * uDistFactor;
+      float ring = smoothstep(0.76 - rw, 0.79 - rw, dHex) * (1.0 - smoothstep(0.84, 0.87, dHex));
+      // Defender = crisp chalk-tinted elemental ring; Attacker = warm gold/vermilion-accented ring
+      vec3 sideTint = (vFlags.z > 0.0) ? vec3(0.96, 0.98, 1.00) : vec3(1.00, 0.68, 0.30);
+      vec3 ringCol = mix(uCol, sideTint, 0.42 + 0.16 * uDistFactor);
+      color = mix(color, ringCol, ring * (0.88 + 0.12 * uDistFactor));
+
+      float outerDark = smoothstep(0.86, 0.88, dHex) * (1.0 - smoothstep(0.92, 0.94, dHex));
+      color = mix(color, vec3(0.02, 0.02, 0.03), outerDark * 0.82);
+    }
+
+    // Hover / Selected / Preview crisp signal frame (x: 1=hover, 2=selected/active, 3=pending confirm)
+    if (vFlags.x > 0.5) {
+      float sel = smoothstep(0.88, 0.95, dHex);
+      vec3 sCol = (vFlags.x > 2.5) ? vec3(0.22, 1.00, 0.54)
+                : (vFlags.x > 1.5) ? vec3(0.94, 0.96, 1.00)
+                :                    vec3(0.00, 0.90, 1.00);
+      color = mix(color, sCol, sel * (vFlags.x > 1.5 ? 0.98 : 0.70));
+    }
+  } else {
+    vec3 wn = normalize(vNorm);
+    float ndl = max(0.0, dot(wn, uSunDir));
+    float ndAnti = max(0.0, dot(wn, normalize(vec3(-uSunDir.x, 0.35, -uSunDir.z))));
+    vec3 wallBase = baseAdd * 0.45 + vec3(0.05);
+    vec3 litWall = wallBase * (uSkyCol * (0.38 + 0.32 * ndAnti) + uSunCol * (0.95 * ndl));
+    color = litWall * (0.45 + 0.55 * vYNorm);
+    color += (baseAdd * 0.22 + uSunCol * ndl * 0.16) * smoothstep(0.93, 1.0, vYNorm);
+    color *= mix(1.0, uBoardDim, 0.65);
+  }
+
+  float camD = length(uEyePos - vWorld);
+  float haze = smoothstep(32.0, 135.0, camD) * (vIsTop > 0.5 ? 0.22 : 0.34);
+  vec3 hazeCol = mix(vec3(0.04, 0.07, 0.13), uSunCol * 0.28 + vec3(0.05, 0.06, 0.10), clamp(dot(normalize(vWorld - uEyePos), uSunDir) * 0.5 + 0.5, 0.0, 1.0));
+  color = mix(color, hazeCol, haze);
+
+  fragColor = vec4(clamp(color, 0.0, 1.0), 1.0);
+}`;
+
+const SKY_VS = `#version 300 es
+precision highp float;
+out vec2 vNdc;
+void main() {
+  vec2 p = vec2((gl_VertexID == 1) ? 3.0 : -1.0, (gl_VertexID == 2) ? 3.0 : -1.0);
+  vNdc = p;
+  gl_Position = vec4(p, 0.9999, 1.0);
+}`;
+
+const SKY_FS = `#version 300 es
+precision highp float;
+in vec2 vNdc;
+uniform mat4 uInvVP;
+uniform vec3 uSunDir;
+uniform vec3 uSunCol;
+uniform vec3 uSkyCol;
+out vec4 fragColor;
+
+float hash21(vec2 p) {
+  p = fract(p * vec2(123.34, 456.21));
+  p += dot(p, p + 45.32);
+  return fract(p.x * p.y);
+}
+
+vec4 hexTile(vec2 p) {
+  float qf = 0.57735027 * p.x - 0.33333333 * p.y;
+  float rf = 0.66666667 * p.y;
+  float sf = -qf - rf;
+  float q = round(qf), r = round(rf), s = round(sf);
+  float dq = abs(q - qf), dr = abs(r - rf), ds = abs(s - sf);
+  if (dq > dr && dq > ds) q = -r - s;
+  else if (dr > ds)       r = -q - s;
+  vec2 center = vec2(1.7320508 * q + 0.8660254 * r, 1.5 * r);
+  return vec4(p - center, q, r);
+}
+
+float hexEdgeDist(vec2 p) {
+  vec2 a = abs(p);
+  return max(a.x, 0.5 * a.x + 0.8660254 * a.y) / 0.8660254;
+}
+
+void main() {
+  vec4 pNear = uInvVP * vec4(vNdc, -1.0, 1.0);
+  vec4 pFar  = uInvVP * vec4(vNdc,  1.0, 1.0);
+  vec3 ro = pNear.xyz / pNear.w;
+  vec3 rd = normalize((pFar.xyz / pFar.w) - ro);
+
+  const float R = 54.0;
+  vec3 cPlanet = vec3(0.0, -R - 0.12, 0.0);
+  vec3 oc = ro - cPlanet;
+  float b = dot(oc, rd);
+  float c = dot(oc, oc) - R * R;
+  float disc = b * b - c;
+
+  float sunDot = max(0.0, dot(rd, uSunDir));
+  vec3 limbWarm = mix(vec3(0.08, 0.28, 0.48), uSunCol * 0.88 + vec3(0.20, 0.08, 0.16), pow(sunDot, 2.0));
+
+  if (disc >= 0.0) {
+    float t = -b - sqrt(disc);
+    if (t > 0.0) {
+      vec3 hitP = ro + rd * t;
+      vec3 nG = normalize(hitP - cPlanet);
+      float ndl = max(0.0, dot(nG, uSunDir));
+      float ndv = max(0.0, dot(nG, -rd));
+      float limb = pow(1.0 - ndv, 2.6);
+
+      vec3 qCol = (nG.x >= 0.0 && nG.z >= 0.0) ? vec3(0.05, 0.16, 0.26)
+                : (nG.x <  0.0 && nG.z >= 0.0) ? vec3(0.22, 0.16, 0.04)
+                : (nG.x >= 0.0 && nG.z <  0.0) ? vec3(0.22, 0.04, 0.15)
+                :                                 vec3(0.04, 0.20, 0.12);
+
+      float lat = acos(clamp(nG.y, -1.0, 1.0));
+      float hLen = length(nG.xz);
+      vec2 dirXZ = (hLen > 1e-5) ? (nG.xz / hLen) : vec2(1.0, 0.0);
+      vec2 gPos = dirXZ * (lat * R);
+
+      vec4 ht = hexTile(gPos);
+      float dHex = hexEdgeDist(ht.xy);
+      float cellRand = hash21(ht.zw);
+      float cellRand2 = hash21(ht.zw + vec2(37.1, 91.7));
+
+      float tileVis = smoothstep(0.10, 0.34, ndv);
+      float fw = clamp(fwidth(dHex) * 1.15, 0.02, 0.24);
+      float tileFace = 1.0 - smoothstep(0.90 - fw, 0.90 + fw, dHex);
+      float tileRim  = smoothstep(0.76, 0.87, dHex) * tileFace;
+
+      float ang = atan(ht.y, ht.x) + 0.52359877;
+      float parity = mod(floor(mod(ang, 6.2831853) / 1.04719755), 2.0);
+      float facet = mix(0.88, 1.08, parity);
+
+      vec3 darkTile = mix(vec3(0.036, 0.042, 0.060), qCol * 0.55 + vec3(0.025, 0.030, 0.042), 0.38 + 0.32 * cellRand2);
+      darkTile *= (0.72 + 0.54 * cellRand) * facet;
+      vec3 bevelLit = darkTile + (vec3(0.08, 0.10, 0.14) + qCol * 0.32) * tileRim * (0.45 + 0.85 * ndl);
+      vec3 trench = vec3(0.008, 0.010, 0.016);
+      vec3 tileSurf = mix(trench, bevelLit, tileFace);
+      vec3 farAvg = mix(vec3(0.026, 0.030, 0.044), qCol * 0.38 + vec3(0.020, 0.024, 0.036), 0.45);
+      vec3 surf = mix(farAvg, tileSurf, tileVis) * (0.34 + 0.95 * ndl * uSunCol + 0.24 * uSkyCol);
+
+      vec3 col = mix(surf, limbWarm * (0.46 + 0.78 * ndl + 0.35 * pow(sunDot, 3.0)), limb * 0.90);
+      col += limbWarm * pow(limb, 5.5) * 0.70;
+      fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+      return;
+    }
+  }
+
+  vec3 sky = mix(vec3(0.012, 0.016, 0.030), vec3(0.038, 0.058, 0.102), clamp(1.0 - max(0.0, rd.y) * 2.4, 0.0, 1.0));
+  float tClosest = max(0.0, -b);
+  float dMin = length(oc + rd * tClosest) - R;
+  float atmo = exp(-max(0.0, dMin) * 0.28);
+  sky += limbWarm * atmo * (0.62 + 0.58 * pow(sunDot, 2.0));
+  sky += vec3(0.30, 0.56, 0.84) * exp(-max(0.0, dMin) * 1.15) * 0.50;
+
+  vec2 starGrid = floor(vec2(atan(rd.z, rd.x) * 48.0, asin(clamp(rd.y, -1.0, 1.0)) * 48.0));
+  float st = hash21(starGrid);
+  if (st > 0.992 && rd.y > 0.02) {
+    sky += vec3(0.75, 0.82, 0.95) * ((st - 0.992) / 0.008) * (1.0 - atmo * 0.85);
+  }
+
+  float sunAng = acos(clamp(dot(rd, uSunDir), -1.0, 1.0));
+  float sunDisc = 1.0 - smoothstep(0.032, 0.042, sunAng);
+  float sunHalo = exp(-sunAng * 7.5) * 0.55 + exp(-sunAng * 22.0) * 0.65;
+  sky += uSunCol * sunHalo + mix(uSunCol, vec3(1.0), 0.75) * sunDisc * 1.4;
+
+  fragColor = vec4(clamp(sky, 0.0, 1.0), 1.0);
+}`;
+
+const UNIT_VS = `#version 300 es
+precision highp float;
+layout(location=0) in vec3 aPos;
+layout(location=1) in vec3 aNorm;
+layout(location=2) in vec3 aCol;
+
+uniform mat4 uViewProj;
+uniform vec3 uWorldPos;
+uniform vec3 uBoundsMin;
+uniform vec3 uBoundsSize;
+uniform float uTargetHeight;
+uniform float uWorldScale;
+uniform float uFacingRad;
+uniform float uHoverY;
+
+out vec3 vWorldPos;
+out vec3 vNorm;
+out vec3 vCol;
+
+void main() {
+  vec3 pivot = vec3(0.0, uBoundsMin.y, 0.0);
+  float scale = (uWorldScale > 0.5) ? 1.0 : (uTargetHeight / max(0.001, uBoundsSize.y));
+  vec3 p = (aPos - pivot) * scale;
+  p.y += aCol.g * uHoverY;
+  float c = cos(uFacingRad), s = sin(uFacingRad);
+  vec3 rot = vec3(p.x * c + p.z * s, p.y, -p.x * s + p.z * c);
+  vec3 rn = normalize(vec3(aNorm.x * c + aNorm.z * s, aNorm.y, -aNorm.x * s + aNorm.z * c));
+  vWorldPos = uWorldPos + rot;
+  vNorm = rn;
+  vCol = aCol;
+  gl_Position = uViewProj * vec4(vWorldPos, 1.0);
+}`;
+
+const UNIT_FS = `#version 300 es
+precision highp float;
+in vec3 vWorldPos;
+in vec3 vNorm;
+in vec3 vCol;
+
+uniform vec3 uEyePos;
+uniform vec3 uTint;
+uniform float uStage;
+uniform float uDistFactor;
+uniform float uSkipPedestal;
+uniform vec3 uSunDir;
+uniform vec3 uSunCol;
+uniform vec3 uSkyCol;
+uniform vec3 uTileBounce;
+
+out vec4 fragColor;
+
+void main() {
+  if (uSkipPedestal > 0.5 && vCol.g < 0.5) discard;
+  vec3 n = normalize(vNorm);
+  if (!gl_FrontFacing) n = -n;
+  vec3 v = normalize(uEyePos - vWorldPos);
+  vec3 lAnti = normalize(vec3(-uSunDir.x, 0.40, -uSunDir.z));
+  float ndl = max(0.0, dot(n, uSunDir));
+  float ndAnti = max(0.0, dot(n, lAnti));
+  float skyHemi = clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
+  float groundBounce = max(0.0, -n.y);
+  float fresnel = pow(1.0 - max(0.0, dot(n, v)), 2.2);
+  vec3 hKey = normalize(uSunDir + v);
+  float spec = pow(max(0.0, dot(n, hKey)), 28.0);
+
+  int z = int(floor(vCol.r * 2.0 + 0.5));
+  if (uStage < 0.5) {
+    if (z == 1) discard;
+    if (z == 2) {
+      vec3 ic = mix(uTint * 1.25 + vec3(0.18), vec3(0.98, 0.99, 1.0), 0.54 + 0.14 * uDistFactor) * (1.28 + 0.38 * uDistFactor);
+      fragColor = vec4(clamp(ic, 0.0, 1.0), 1.0);
+    } else {
+      vec3 baseObs = vec3(0.052, 0.058, 0.078);
+      vec3 direct = baseObs * (uSunCol * (1.15 * ndl) + uSkyCol * (0.42 * skyHemi + 0.28 * ndAnti));
+      vec3 bounce = uTileBounce * (0.16 * groundBounce + 0.06 * (1.0 - skyHemi));
+      vec3 rim = uTint * fresnel * (0.42 + 0.36 * uDistFactor) + uSunCol * spec * 0.52;
+      fragColor = vec4(clamp(direct + bounce + rim, 0.0, 1.0), 1.0);
+    }
+    return;
+  }
+
+  if (z != 1) discard;
+  vec3 lit = uTint * (0.44 + 0.68 * ndl * uSunCol + 0.26 * skyHemi * uSkyCol) * (1.0 + 0.32 * uDistFactor)
+           + uTileBounce * groundBounce * 0.22
+           + uTint * fresnel * (1.05 + 0.40 * uDistFactor)
+           + mix(uTint, uSunCol, 0.65) * spec * 0.72;
+  float alpha = clamp(0.46 + 0.24 * uDistFactor + fresnel * 0.34, 0.14, 0.95);
+  if (uStage < 1.5) { lit *= 0.64; alpha *= 0.54; }
+  fragColor = vec4(clamp(lit, 0.0, 1.0), alpha);
+}`;
+
+const OUTLINE_VS = `#version 300 es
+precision highp float;
+layout(location=0) in vec3 aPos;
+layout(location=2) in vec3 aCol;
+layout(location=4) in vec3 aSmoothNorm;
+
+uniform mat4 uViewProj;
+uniform vec3 uWorldPos;
+uniform vec3 uBoundsMin;
+uniform vec3 uBoundsSize;
+uniform float uTargetHeight;
+uniform float uWorldScale;
+uniform float uFacingRad;
+uniform float uHoverY;
+uniform vec2 uViewport;
+uniform float uOutlinePx;
+
+out float vZone;
+out float vFloat;
+
+void main() {
+  vec3 pivot = vec3(0.0, uBoundsMin.y, 0.0);
+  float scale = (uWorldScale > 0.5) ? 1.0 : (uTargetHeight / max(0.001, uBoundsSize.y));
+  vec3 p = (aPos - pivot) * scale;
+  p.y += aCol.g * uHoverY;
+  float c = cos(uFacingRad), s = sin(uFacingRad);
+  vec3 rot = vec3(p.x * c + p.z * s, p.y, -p.x * s + p.z * c);
+  vec3 rn = normalize(vec3(aSmoothNorm.x * c + aSmoothNorm.z * s, aSmoothNorm.y, -aSmoothNorm.x * s + aSmoothNorm.z * c));
+  vec4 clipPos = uViewProj * vec4(uWorldPos + rot, 1.0);
+  vec4 clipNext = uViewProj * vec4(uWorldPos + rot + rn * 0.01, 1.0);
+  vec2 ndcDir = (clipNext.xy / max(0.0001, clipNext.w)) - (clipPos.xy / max(0.0001, clipPos.w));
+  float len = length(ndcDir);
+  if (len > 1e-6) {
+    ndcDir /= len;
+    clipPos.xy += ndcDir * (uOutlinePx * 2.0 / uViewport) * clipPos.w;
+  }
+  clipPos.z += 0.0006 * clipPos.w;
+  vZone = aCol.r * 2.0;
+  vFloat = aCol.g;
+  gl_Position = clipPos;
+}`;
+
+const OUTLINE_FS = `#version 300 es
+precision highp float;
+in float vZone;
+in float vFloat;
+uniform vec3 uTint;
+uniform float uSkipPedestal;
+out vec4 fragColor;
+void main() {
+  if (uSkipPedestal > 0.5 && vFloat < 0.5) discard;
+  int z = int(floor(vZone + 0.5));
+  if (z == 1) discard;
+  vec3 rim = mix(uTint, vec3(0.96, 0.98, 1.0), 0.56);
+  fragColor = vec4(rim, 1.0);
+}`;
+
+const VFX_VS = `#version 300 es
+precision highp float;
+layout(location=0) in vec3 aPos;
+uniform mat4 uViewProj;
+void main() {
+  gl_Position = uViewProj * vec4(aPos, 1.0);
+}`;
+
+const VFX_FS = `#version 300 es
+precision highp float;
+uniform vec4 uColor;
+out vec4 fragColor;
+void main() {
+  fragColor = uColor;
+}`;
+
+const RETRO_VS = `#version 300 es
+precision highp float;
+out vec2 vUv;
+void main() {
+  vec2 p = vec2((gl_VertexID == 1) ? 3.0 : -1.0, (gl_VertexID == 2) ? 3.0 : -1.0);
+  vUv = p * 0.5 + 0.5;
+  gl_Position = vec4(p, 0.0, 1.0);
+}`;
+
+const RETRO_FS = `#version 300 es
+precision highp float;
+in vec2 vUv;
+uniform sampler2D uHiTex;
+uniform ivec2 uRetroSize;
+uniform int uMode;
+out vec4 fragColor;
+
+float rdpMagicSq(ivec2 p) {
+  int idx = (p.y & 3) * 4 + (p.x & 3);
+  int m[16] = int[16](0, 6, 1, 7, 4, 2, 5, 3, 3, 5, 2, 4, 7, 1, 6, 0);
+  return float(m[idx]) / 8.0;
+}
+
+vec3 sampleRdpPixel(ivec2 p) {
+  ivec2 pc = clamp(p, ivec2(0), uRetroSize - ivec2(1));
+  ivec2 b = pc * 2;
+  vec3 c = (
+    texelFetch(uHiTex, b + ivec2(0, 0), 0).rgb +
+    texelFetch(uHiTex, b + ivec2(1, 0), 0).rgb +
+    texelFetch(uHiTex, b + ivec2(0, 1), 0).rgb +
+    texelFetch(uHiTex, b + ivec2(1, 1), 0).rgb
+  ) * 0.25;
+  return clamp(floor(c * 31.0 + rdpMagicSq(pc)) / 31.0, 0.0, 1.0);
+}
+
+vec3 sampleSnesSharp(ivec2 p) {
+  ivec2 pc = clamp(p, ivec2(0), uRetroSize - ivec2(1));
+  ivec2 b = pc * 2;
+  vec3 s00 = texelFetch(uHiTex, b + ivec2(0, 0), 0).rgb;
+  vec3 s10 = texelFetch(uHiTex, b + ivec2(1, 0), 0).rgb;
+  vec3 s01 = texelFetch(uHiTex, b + ivec2(0, 1), 0).rgb;
+  vec3 s11 = texelFetch(uHiTex, b + ivec2(1, 1), 0).rgb;
+  vec3 avg = (s00 + s10 + s01 + s11) * 0.25;
+  vec3 hi = max(max(s00, s10), max(s01, s11));
+  float lHi = dot(hi, vec3(0.299, 0.587, 0.114));
+  float lAvg = dot(avg, vec3(0.299, 0.587, 0.114));
+  return mix(avg, hi, smoothstep(0.16, 0.42, lHi - lAvg) * 0.85);
+}
+
+void main() {
+  if (uMode == 2) {
+    ivec2 pSnes = ivec2(vUv * vec2(uRetroSize));
+    vec3 col = sampleSnesSharp(pSnes);
+    float luma = dot(col, vec3(0.299, 0.587, 0.114));
+    float mx = max(max(col.r, col.g), col.b);
+    if (mx < 0.04) {
+      fragColor = vec4(floor(col * 31.0 + 0.5) / 31.0, 1.0);
+      return;
+    }
+    float checker = float(((pSnes.x ^ pSnes.y) & 1)) * 0.14 - 0.07;
+    float qLuma = clamp(floor(luma * 6.0 + 0.5 + checker) / 6.0, 0.0, 1.0);
+    vec3 scaled = (luma > 1e-4) ? (col * (qLuma / luma)) : col;
+    float nl = dot(scaled, vec3(0.299, 0.587, 0.114));
+    vec3 vivid = mix(vec3(nl), scaled, 1.12);
+    fragColor = vec4(clamp(floor(vivid * 31.0 + 0.5) / 31.0, 0.0, 1.0), 1.0);
+    return;
+  }
+  vec2 fCoord = vUv * vec2(uRetroSize) - 0.5;
+  ivec2 p0 = ivec2(floor(fCoord));
+  vec2 f = clamp(fCoord - vec2(p0), 0.0, 1.0);
+  vec3 bil = mix(mix(sampleRdpPixel(p0), sampleRdpPixel(p0 + ivec2(1, 0)), f.x),
+                 mix(sampleRdpPixel(p0 + ivec2(0, 1)), sampleRdpPixel(p0 + ivec2(1, 1)), f.x), f.y);
+  vec3 vi = bil * 0.72 + (sampleRdpPixel(p0 + ivec2(-1, 0)) + sampleRdpPixel(p0 + ivec2(2, 0))) * 0.14;
+  float scan = 0.965 + 0.035 * cos(vUv.y * float(uRetroSize.y) * 6.2831853);
+  fragColor = vec4(clamp(vi * scan, 0.0, 1.0), 1.0);
+}`;
+
+// Minimal column-major 4x4 matrix math
+function mul4(a: Float32Array, b: Float32Array): Float32Array {
+  const o = new Float32Array(16);
+  for (let c = 0; c < 4; c++) {
+    for (let r = 0; r < 4; r++) {
+      o[c * 4 + r] =
+        (a[0 * 4 + r] ?? 0) * (b[c * 4 + 0] ?? 0) +
+        (a[1 * 4 + r] ?? 0) * (b[c * 4 + 1] ?? 0) +
+        (a[2 * 4 + r] ?? 0) * (b[c * 4 + 2] ?? 0) +
+        (a[3 * 4 + r] ?? 0) * (b[c * 4 + 3] ?? 0);
+    }
+  }
+  return o;
+}
+
+function lookAt(eye: readonly [number, number, number], target: readonly [number, number, number], up: readonly [number, number, number]): Float32Array {
+  let zx = eye[0] - target[0], zy = eye[1] - target[1], zz = eye[2] - target[2];
+  const zl = Math.hypot(zx, zy, zz) || 1; zx /= zl; zy /= zl; zz /= zl;
+  let xx = up[1] * zz - up[2] * zy, xy = up[2] * zx - up[0] * zz, xz = up[0] * zy - up[1] * zx;
+  const xl = Math.hypot(xx, xy, xz) || 1; xx /= xl; xy /= xl; xz /= xl;
+  const yx = zy * xz - zz * xy, yy = zz * xx - zx * xz, yz = zx * xy - zy * xx;
+  return new Float32Array([
+    xx, yx, zx, 0,
+    xy, yy, zy, 0,
+    xz, yz, zz, 0,
+    -(xx * eye[0] + xy * eye[1] + xz * eye[2]),
+    -(yx * eye[0] + yy * eye[1] + yz * eye[2]),
+    -(zx * eye[0] + zy * eye[1] + zz * eye[2]),
+    1,
+  ]);
+}
+
+function perspective(fovRad: number, aspect: number, n: number, f: number): Float32Array {
+  const t = 1 / Math.tan(fovRad / 2);
+  return new Float32Array([
+    t / aspect, 0, 0, 0,
+    0, t, 0, 0,
+    0, 0, (f + n) / (n - f), -1,
+    0, 0, (2 * f * n) / (n - f), 0,
+  ]);
+}
+
+function inv4(m: Float32Array): Float32Array | null {
+  const g = (i: number): number => m[i] ?? 0;
+  const inv = new Float32Array(16);
+  inv[0]  =  g(5)*g(10)*g(15)-g(5)*g(11)*g(14)-g(9)*g(6)*g(15)+g(9)*g(7)*g(14)+g(13)*g(6)*g(11)-g(13)*g(7)*g(10);
+  inv[4]  = -g(4)*g(10)*g(15)+g(4)*g(11)*g(14)+g(8)*g(6)*g(15)-g(8)*g(7)*g(14)-g(12)*g(6)*g(11)+g(12)*g(7)*g(10);
+  inv[8]  =  g(4)*g(9)*g(15)-g(4)*g(11)*g(13)-g(8)*g(5)*g(15)+g(8)*g(7)*g(13)+g(12)*g(5)*g(11)-g(12)*g(7)*g(9);
+  inv[12] = -g(4)*g(9)*g(14)+g(4)*g(10)*g(13)+g(8)*g(5)*g(14)-g(8)*g(6)*g(13)-g(12)*g(5)*g(10)+g(12)*g(6)*g(9);
+  inv[1]  = -g(1)*g(10)*g(15)+g(1)*g(11)*g(14)+g(9)*g(2)*g(15)-g(9)*g(3)*g(14)-g(13)*g(2)*g(11)+g(13)*g(3)*g(10);
+  inv[5]  =  g(0)*g(10)*g(15)-g(0)*g(11)*g(14)-g(8)*g(2)*g(15)+g(8)*g(3)*g(14)+g(12)*g(2)*g(11)-g(12)*g(3)*g(10);
+  inv[9]  = -g(0)*g(9)*g(15)+g(0)*g(11)*g(13)+g(8)*g(1)*g(15)-g(8)*g(3)*g(13)-g(12)*g(1)*g(11)+g(12)*g(3)*g(9);
+  inv[13] =  g(0)*g(9)*g(14)-g(0)*g(10)*g(13)-g(8)*g(1)*g(14)+g(8)*g(2)*g(13)+g(12)*g(1)*g(10)-g(12)*g(2)*g(9);
+  inv[2]  =  g(1)*g(6)*g(15)-g(1)*g(7)*g(14)-g(5)*g(2)*g(15)+g(5)*g(3)*g(14)+g(13)*g(2)*g(7)-g(13)*g(3)*g(6);
+  inv[6]  = -g(0)*g(6)*g(15)+g(0)*g(7)*g(14)+g(4)*g(2)*g(15)-g(4)*g(3)*g(14)-g(12)*g(2)*g(7)+g(12)*g(3)*g(6);
+  inv[10] =  g(0)*g(5)*g(15)-g(0)*g(7)*g(13)-g(4)*g(1)*g(15)+g(4)*g(3)*g(13)+g(12)*g(1)*g(7)-g(12)*g(3)*g(5);
+  inv[14] = -g(0)*g(5)*g(14)+g(0)*g(6)*g(13)+g(4)*g(1)*g(14)-g(4)*g(2)*g(13)-g(12)*g(1)*g(6)+g(12)*g(2)*g(5);
+  inv[3]  = -g(1)*g(6)*g(11)+g(1)*g(7)*g(10)+g(5)*g(2)*g(11)-g(5)*g(3)*g(10)-g(9)*g(2)*g(7)+g(9)*g(3)*g(6);
+  inv[7]  =  g(0)*g(6)*g(11)-g(0)*g(7)*g(10)-g(4)*g(2)*g(11)+g(4)*g(3)*g(10)+g(8)*g(2)*g(7)-g(8)*g(3)*g(6);
+  inv[11] = -g(0)*g(5)*g(11)+g(0)*g(7)*g(9)+g(4)*g(1)*g(11)-g(4)*g(3)*g(9)-g(8)*g(1)*g(7)+g(8)*g(3)*g(5);
+  inv[15] =  g(0)*g(5)*g(10)-g(0)*g(6)*g(9)-g(4)*g(1)*g(10)+g(4)*g(2)*g(9)+g(8)*g(1)*g(6)-g(8)*g(2)*g(5);
+  let det = g(0)*(inv[0] ?? 0) + g(1)*(inv[4] ?? 0) + g(2)*(inv[8] ?? 0) + g(3)*(inv[12] ?? 0);
+  if (Math.abs(det) < 1e-12) return null;
+  det = 1 / det;
+  for (let i = 0; i < 16; i++) inv[i] = (inv[i] ?? 0) * det;
+  return inv;
+}
+
+function buildHexPrismVerts(): Float32Array {
+  const verts: number[] = [];
+  const cs: [number, number][] = [];
+  for (let k = 0; k < 6; k++) {
+    const a = -Math.PI / 6 + (k * Math.PI) / 3;
+    cs.push([Math.cos(a), Math.sin(a)]);
+  }
+  const push = (x: number, y: number, z: number, nx: number, ny: number, nz: number, lx: number, lz: number, t: number): void => {
+    verts.push(x, y, z, nx, ny, nz, lx, lz, t);
   };
+  for (let k = 0; k < 6; k++) {
+    const c1 = cs[k]!, c2 = cs[(k + 1) % 6]!;
+    push(0, 1, 0, 0, 1, 0, 0, 0, 1);
+    push(c2[0], 1, c2[1], 0, 1, 0, c2[0], c2[1], 1);
+    push(c1[0], 1, c1[1], 0, 1, 0, c1[0], c1[1], 1);
+  }
+  for (let k = 0; k < 6; k++) {
+    const c1 = cs[k]!, c2 = cs[(k + 1) % 6]!;
+    const mx = (c1[0] + c2[0]) * 0.5, mz = (c1[1] + c2[1]) * 0.5;
+    const l = Math.hypot(mx, mz) || 1;
+    const nx = mx / l, nz = mz / l;
+    push(c1[0], 1, c1[1], nx, 0, nz, c1[0], c1[1], 0);
+    push(c2[0], 1, c2[1], nx, 0, nz, c2[0], c2[1], 0);
+    push(c2[0], 0, c2[1], nx, 0, nz, c2[0], c2[1], 0);
+    push(c1[0], 1, c1[1], nx, 0, nz, c1[0], c1[1], 0);
+    push(c2[0], 0, c2[1], nx, 0, nz, c2[0], c2[1], 0);
+    push(c1[0], 0, c1[1], nx, 0, nz, c1[0], c1[1], 0);
+  }
+  return new Float32Array(verts);
 }
 
 /**
- * Mobile-first PixiJS v8 tactical hex battle surface implementing `BattleHexSurface`.
- * Scene layers: `tileLayer` -> `highlightLayer` -> `unitLayer` -> `overlayLayer`.
+ * Full HD WebGL2 3D Optical-Monolith tactical battle surface implementing `BattleHexSurface`.
+ * Renders additive Eaton 217-hex terrain, dark hex-tiled planetary globe horizon,
+ * `monolith_v1` Scients & 4-hex Large-Hexagon Nescients, unified world sun, and 3D combat VFX.
  */
-export class PixiHexSurface implements BattleHexSurface {
+export class WebGLHexSurface implements BattleHexSurface {
   private readonly host: HTMLElement;
-  private readonly hexSize: number;
-  private readonly backgroundColor: number;
-  private readonly camera = new HexCamera();
+  private readonly canvas: HTMLCanvasElement;
+  private readonly gl: WebGL2RenderingContext;
+  private readonly baseAssetUrl: string;
 
-  private readonly app = new Application();
-  private readonly worldContainer = new Container();
-  private readonly tileLayer = new Container();
-  private readonly highlightLayer = new Container();
-  private readonly unitLayer = new Container();
-  private readonly overlayLayer = new Container();
+  private readonly hexProg: WebGLProgram;
+  private readonly skyProg: WebGLProgram;
+  private readonly unitProg: WebGLProgram;
+  private readonly outlineProg: WebGLProgram;
+  private readonly vfxProg: WebGLProgram;
+  private readonly retroProg: WebGLProgram;
 
-  private readonly tileGraphics = new Graphics();
-  private readonly highlightGraphics: Readonly<Record<HighlightKind, Graphics>> = {
-    sextant: new Graphics(),
-    move: new Graphics(),
-    attack: new Graphics(),
-  };
-  private readonly overlayGraphics = new Graphics();
+  private readonly hexVao: WebGLVertexArrayObject;
+  private readonly hexVertCount: number;
+  private readonly instPosHBuf: WebGLBuffer;
+  private readonly instCompBuf: WebGLBuffer;
+  private readonly instFlagsBuf: WebGLBuffer;
+  private readonly skyVao: WebGLVertexArrayObject;
+  private readonly retroVao: WebGLVertexArrayObject;
+  private readonly vfxVao: WebGLVertexArrayObject;
+  private readonly vfxBuf: WebGLBuffer;
 
-  private readonly highlights: Record<HighlightKind, Map<string, HexDto>> = {
-    move: new Map<string, HexDto>(),
-    attack: new Map<string, HexDto>(),
-    sextant: new Map<string, HexDto>(),
-  };
+  private readonly hexLoc: Record<string, WebGLUniformLocation | null>;
+  private readonly skyLoc: Record<string, WebGLUniformLocation | null>;
+  private readonly unitLoc: Record<string, WebGLUniformLocation | null>;
+  private readonly outlineLoc: Record<string, WebGLUniformLocation | null>;
+  private readonly vfxLoc: Record<string, WebGLUniformLocation | null>;
+  private readonly retroLoc: Record<string, WebGLUniformLocation | null>;
 
+  private hiFbo: WebGLFramebuffer | null = null;
+  private hiTex: WebGLTexture | null = null;
+  private hiDepth: WebGLRenderbuffer | null = null;
+  private hiW = 0;
+  private hiH = 0;
+
+  private readonly meshes = new Map<string, LoadedMesh>();
   private readonly listeners = new Set<(ev: HexInteractionEvent) => void>();
+  private readonly tileByKey = new Map<string, TileView>();
   private readonly unitAtHex = new Map<string, BattleUnitView>();
   private readonly unitById = new Map<number, BattleUnitView>();
+  private readonly unitAnims = new Map<number, UnitAnimState>();
+  private readonly activeVfx: ActiveVfx[] = [];
+  private readonly highlights: Record<HighlightKind, Map<string, HexDto>> = {
+    move: new Map(),
+    attack: new Map(),
+    sextant: new Map(),
+  };
 
+  private tileList: readonly TileView[] = [];
   private snapshot: BattleSnapshotView | null = null;
-  private lastTileSignature = "";
-  private activeUnitHalo: Graphics | null = null;
-  private pulseTimeSec = 0;
-
   private selectedUnitId: number | null = null;
-  private hoveredHex: HexDto | null = null;
   private hoveredKey: string | null = null;
   private pendingPreview: PendingPreview | null = null;
+  private instanceDirty = true;
 
-  private viewportWidth = 0;
-  private viewportHeight = 0;
-  private initialized = false;
+  // Camera & Sun State (locked HD defaults)
+  private pitch = 33;
+  private targetPitch = 33;
+  private yaw = 4;
+  private zoom = 1.48;
+  private sunAzim = 148;
+  private sunElev = 22;
+  private retroMode: RetroMode = "hd";
+
+  private lastVP: Float32Array | null = null;
+  private lastEye: [number, number, number] = [0, 24, 34];
+  private rafId = 0;
+  private lastFrameTs = performance.now();
   private destroyed = false;
-  private cameraFitted = false;
-  private readonly initPromise: Promise<void>;
 
-  private boundPointerDown: ((e: PointerEvent) => void) | null = null;
-  private boundPointerMove: ((e: PointerEvent) => void) | null = null;
-  private boundPointerUp: ((e: PointerEvent) => void) | null = null;
-  private boundPointerCancel: ((e: PointerEvent) => void) | null = null;
-  private boundPointerLeave: (() => void) | null = null;
-  private boundWheel: ((e: WheelEvent) => void) | null = null;
-  private boundTick: ((ticker: Ticker) => void) | null = null;
+  // Pointer interaction state
+  private pointerDown = false;
+  private dragged = false;
+  private downX = 0;
+  private downY = 0;
+  private lastX = 0;
+  private lastY = 0;
 
-  constructor(options: PixiHexSurfaceOptions) {
+  private readonly handlePointerDown: (e: PointerEvent) => void;
+  private readonly handlePointerMove: (e: PointerEvent) => void;
+  private readonly handlePointerUp: (e: PointerEvent) => void;
+  private readonly handleWheel: (e: WheelEvent) => void;
+  private readonly handleKeyDown: (e: KeyboardEvent) => void;
+
+  constructor(options: WebGLHexSurfaceOptions) {
     this.host = options.container;
-    this.hexSize = options.hexSize ?? DEFAULT_HEX_SIZE;
-    this.backgroundColor = options.backgroundColor ?? DEFAULT_BACKGROUND_COLOR;
+    this.baseAssetUrl = (options.baseAssetUrl ?? "/monoliths").replace(/\/$/, "");
 
-    this.tileLayer.label = "tileLayer";
-    this.highlightLayer.label = "highlightLayer";
-    this.unitLayer.label = "unitLayer";
-    this.overlayLayer.label = "overlayLayer";
-    this.worldContainer.label = "worldContainer";
+    this.canvas = document.createElement("canvas");
+    this.canvas.style.display = "block";
+    this.canvas.style.width = "100%";
+    this.canvas.style.height = "100%";
+    this.canvas.style.touchAction = "none";
+    this.canvas.style.userSelect = "none";
+    this.canvas.style.cursor = "grab";
+    this.host.appendChild(this.canvas);
 
-    this.tileLayer.addChild(this.tileGraphics);
-    this.highlightLayer.addChild(
-      this.highlightGraphics.sextant,
-      this.highlightGraphics.move,
-      this.highlightGraphics.attack,
-    );
-    this.overlayLayer.addChild(this.overlayGraphics);
+    const gl = this.canvas.getContext("webgl2", { antialias: true, alpha: false });
+    if (gl === null) {
+      throw new Error("WebGL2 is required for Equanimity 3D");
+    }
+    this.gl = gl;
 
-    this.worldContainer.addChild(
-      this.tileLayer,
-      this.highlightLayer,
-      this.unitLayer,
-      this.overlayLayer,
-    );
+    this.hexProg = this.createProgram(HEX_VS, HEX_FS);
+    this.skyProg = this.createProgram(SKY_VS, SKY_FS);
+    this.unitProg = this.createProgram(UNIT_VS, UNIT_FS);
+    this.outlineProg = this.createProgram(OUTLINE_VS, OUTLINE_FS);
+    this.vfxProg = this.createProgram(VFX_VS, VFX_FS);
+    this.retroProg = this.createProgram(RETRO_VS, RETRO_FS);
 
-    this.viewportWidth = Math.max(1, this.host.clientWidth || window.innerWidth || 800);
-    this.viewportHeight = Math.max(1, this.host.clientHeight || window.innerHeight || 600);
+    this.hexLoc = {
+      vp: gl.getUniformLocation(this.hexProg, "uViewProj"),
+      radius: gl.getUniformLocation(this.hexProg, "uRadius"),
+      colE: gl.getUniformLocation(this.hexProg, "uColE"),
+      colF: gl.getUniformLocation(this.hexProg, "uColF"),
+      colW: gl.getUniformLocation(this.hexProg, "uColW"),
+      colI: gl.getUniformLocation(this.hexProg, "uColI"),
+      boardDim: gl.getUniformLocation(this.hexProg, "uBoardDim"),
+      distFactor: gl.getUniformLocation(this.hexProg, "uDistFactor"),
+      sunDir: gl.getUniformLocation(this.hexProg, "uSunDir"),
+      sunCol: gl.getUniformLocation(this.hexProg, "uSunCol"),
+      skyCol: gl.getUniformLocation(this.hexProg, "uSkyCol"),
+      eyePos: gl.getUniformLocation(this.hexProg, "uEyePos"),
+    };
+    this.skyLoc = {
+      invVP: gl.getUniformLocation(this.skyProg, "uInvVP"),
+      sunDir: gl.getUniformLocation(this.skyProg, "uSunDir"),
+      sunCol: gl.getUniformLocation(this.skyProg, "uSunCol"),
+      skyCol: gl.getUniformLocation(this.skyProg, "uSkyCol"),
+    };
+    this.unitLoc = {
+      vp: gl.getUniformLocation(this.unitProg, "uViewProj"),
+      worldPos: gl.getUniformLocation(this.unitProg, "uWorldPos"),
+      bMin: gl.getUniformLocation(this.unitProg, "uBoundsMin"),
+      bSize: gl.getUniformLocation(this.unitProg, "uBoundsSize"),
+      targetH: gl.getUniformLocation(this.unitProg, "uTargetHeight"),
+      worldScale: gl.getUniformLocation(this.unitProg, "uWorldScale"),
+      facing: gl.getUniformLocation(this.unitProg, "uFacingRad"),
+      hoverY: gl.getUniformLocation(this.unitProg, "uHoverY"),
+      eyePos: gl.getUniformLocation(this.unitProg, "uEyePos"),
+      tint: gl.getUniformLocation(this.unitProg, "uTint"),
+      stage: gl.getUniformLocation(this.unitProg, "uStage"),
+      distFactor: gl.getUniformLocation(this.unitProg, "uDistFactor"),
+      skipPedestal: gl.getUniformLocation(this.unitProg, "uSkipPedestal"),
+      sunDir: gl.getUniformLocation(this.unitProg, "uSunDir"),
+      sunCol: gl.getUniformLocation(this.unitProg, "uSunCol"),
+      skyCol: gl.getUniformLocation(this.unitProg, "uSkyCol"),
+      tileBounce: gl.getUniformLocation(this.unitProg, "uTileBounce"),
+    };
+    this.outlineLoc = {
+      vp: gl.getUniformLocation(this.outlineProg, "uViewProj"),
+      worldPos: gl.getUniformLocation(this.outlineProg, "uWorldPos"),
+      bMin: gl.getUniformLocation(this.outlineProg, "uBoundsMin"),
+      bSize: gl.getUniformLocation(this.outlineProg, "uBoundsSize"),
+      targetH: gl.getUniformLocation(this.outlineProg, "uTargetHeight"),
+      worldScale: gl.getUniformLocation(this.outlineProg, "uWorldScale"),
+      facing: gl.getUniformLocation(this.outlineProg, "uFacingRad"),
+      hoverY: gl.getUniformLocation(this.outlineProg, "uHoverY"),
+      viewport: gl.getUniformLocation(this.outlineProg, "uViewport"),
+      outlinePx: gl.getUniformLocation(this.outlineProg, "uOutlinePx"),
+      tint: gl.getUniformLocation(this.outlineProg, "uTint"),
+      skipPedestal: gl.getUniformLocation(this.outlineProg, "uSkipPedestal"),
+    };
+    this.vfxLoc = {
+      vp: gl.getUniformLocation(this.vfxProg, "uViewProj"),
+      color: gl.getUniformLocation(this.vfxProg, "uColor"),
+    };
+    this.retroLoc = {
+      hiTex: gl.getUniformLocation(this.retroProg, "uHiTex"),
+      retroSize: gl.getUniformLocation(this.retroProg, "uRetroSize"),
+      mode: gl.getUniformLocation(this.retroProg, "uMode"),
+    };
 
-    this.initPromise = this.initialize().catch((err: unknown) => {
-      console.error("[Equanimity] PixiJS initialization failed:", err);
-    });
+    const hexVerts = buildHexPrismVerts();
+    this.hexVertCount = hexVerts.length / 9;
+    this.hexVao = gl.createVertexArray()!;
+    gl.bindVertexArray(this.hexVao);
+    const meshBuf = gl.createBuffer()!;
+    gl.bindBuffer(gl.ARRAY_BUFFER, meshBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, hexVerts, gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 36, 0);
+    gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 36, 12);
+    gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 2, gl.FLOAT, false, 36, 24);
+    gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 1, gl.FLOAT, false, 36, 32);
+
+    this.instPosHBuf = gl.createBuffer()!;
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.instPosHBuf);
+    gl.enableVertexAttribArray(4); gl.vertexAttribPointer(4, 3, gl.FLOAT, false, 0, 0); gl.vertexAttribDivisor(4, 1);
+
+    this.instCompBuf = gl.createBuffer()!;
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.instCompBuf);
+    gl.enableVertexAttribArray(5); gl.vertexAttribPointer(5, 4, gl.FLOAT, false, 0, 0); gl.vertexAttribDivisor(5, 1);
+
+    this.instFlagsBuf = gl.createBuffer()!;
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.instFlagsBuf);
+    gl.enableVertexAttribArray(6); gl.vertexAttribPointer(6, 4, gl.FLOAT, false, 0, 0); gl.vertexAttribDivisor(6, 1);
+
+    this.skyVao = gl.createVertexArray()!;
+    this.retroVao = gl.createVertexArray()!;
+
+    this.vfxVao = gl.createVertexArray()!;
+    gl.bindVertexArray(this.vfxVao);
+    this.vfxBuf = gl.createBuffer()!;
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.vfxBuf);
+    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+    gl.bindVertexArray(null);
+
+    this.initEmptyBoard();
+
+    this.handlePointerDown = (e: PointerEvent): void => {
+      if (e.button !== 0) return;
+      this.canvas.setPointerCapture(e.pointerId);
+      this.pointerDown = true;
+      this.dragged = false;
+      this.downX = this.lastX = e.clientX;
+      this.downY = this.lastY = e.clientY;
+      this.canvas.style.cursor = "grabbing";
+    };
+
+    this.handlePointerMove = (e: PointerEvent): void => {
+      if (this.pointerDown) {
+        const dx = e.clientX - this.lastX;
+        const dy = e.clientY - this.lastY;
+        if (Math.hypot(e.clientX - this.downX, e.clientY - this.downY) > 6) {
+          this.dragged = true;
+        }
+        if (this.dragged) {
+          this.yaw = ((this.yaw - dx * 0.42 + 180) % 360 + 360) % 360 - 180;
+          this.pitch = Math.max(14, Math.min(90, this.pitch + dy * 0.34));
+          this.targetPitch = this.pitch;
+        }
+        this.lastX = e.clientX;
+        this.lastY = e.clientY;
+        return;
+      }
+      const hex = this.pickHexAtClient(e.clientX, e.clientY);
+      const nextKey = hex !== null ? hexKey(hex) : null;
+      if (nextKey !== this.hoveredKey) {
+        this.hoveredKey = nextKey;
+        this.instanceDirty = true;
+        this.emit({ tag: "hoverHex", hex });
+      }
+    };
+
+    this.handlePointerUp = (e: PointerEvent): void => {
+      if (!this.pointerDown) return;
+      this.pointerDown = false;
+      this.canvas.style.cursor = "grab";
+      if (!this.dragged) {
+        const hex = this.pickHexAtClient(e.clientX, e.clientY);
+        if (hex !== null) {
+          this.handleHexClick(hex);
+        }
+      }
+    };
+
+    this.handleWheel = (e: WheelEvent): void => {
+      e.preventDefault();
+      this.zoom = Math.max(0.75, Math.min(3.4, this.zoom * (e.deltaY > 0 ? 0.92 : 1.09)));
+    };
+
+    this.handleKeyDown = (e: KeyboardEvent): void => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      if (e.code === "Space") {
+        e.preventDefault();
+        this.setCameraPreset(this.targetPitch > 75 ? "iso" : "flat");
+      }
+    };
+
+    this.canvas.addEventListener("pointerdown", this.handlePointerDown);
+    window.addEventListener("pointermove", this.handlePointerMove);
+    window.addEventListener("pointerup", this.handlePointerUp);
+    this.canvas.addEventListener("wheel", this.handleWheel, { passive: false });
+    window.addEventListener("keydown", this.handleKeyDown);
+
+    void this.preloadAllMeshes();
+    this.rafId = requestAnimationFrame(this.loop);
   }
 
-  /** Resolves once the PixiJS v8 WebGL/WebGPU renderer and canvas have mounted. */
-  ready(): Promise<void> {
-    return this.initPromise;
+  setCameraPreset(preset: CameraPreset): void {
+    if (preset === "flat") {
+      this.targetPitch = 90;
+    } else if (preset === "iso") {
+      this.targetPitch = 33;
+    } else {
+      this.targetPitch = 21;
+    }
+  }
+
+  setSunPreset(preset: SunPreset): void {
+    if (preset === "horizon") {
+      this.sunAzim = 148; this.sunElev = 22;
+    } else if (preset === "front") {
+      this.sunAzim = 38; this.sunElev = 40;
+    } else {
+      this.sunAzim = 20; this.sunElev = 68;
+    }
+  }
+
+  setRetroMode(mode: RetroMode): void {
+    this.retroMode = mode;
+  }
+
+  emitVfx(ev: JuiceEvent): void {
+    const now = performance.now();
+    const getPos = (hex: HexDto, yOff: number): [number, number, number] => {
+      const [wx, wz] = hexWorldXZ(hex);
+      const t = this.tileByKey.get(hexKey(hex));
+      const wy = (t !== undefined ? tileHeightFromComp(t.comp) : 0.6) + yOff;
+      return [wx, wy, wz];
+    };
+
+    if (ev.tag === "bowVolley") {
+      const o = getPos(ev.origin, 1.55);
+      for (const tgt of ev.targets) {
+        const d = getPos(tgt, 0.9);
+        const pts: [number, number, number][] = [];
+        for (let i = 0; i <= 18; i++) {
+          const t = i / 18;
+          const arcH = Math.sin(t * Math.PI) * 2.4;
+          pts.push([o[0] + (d[0] - o[0]) * t, o[1] + (d[1] - o[1]) * t + arcH, o[2] + (d[2] - o[2]) * t]);
+        }
+        this.activeVfx.push({ kind: "arc", points: pts, color: [0.22, 0.96, 1.0], startMs: now, durationMs: 520 });
+      }
+    } else if (ev.tag === "wandSurge") {
+      const pts = [getPos(ev.origin, 1.35), ...ev.line.map((h) => getPos(h, 0.95))];
+      const col = ev.isHeal ? [0.22, 1.0, 0.56] as const : ELEM_RGB[ev.element];
+      this.activeVfx.push({ kind: "beam", points: pts, color: col, startMs: now, durationMs: 480 });
+    } else if (ev.tag === "swordStrike") {
+      const c = getPos(ev.target, 1.15);
+      const pts: [number, number, number][] = [];
+      for (let i = 0; i <= 12; i++) {
+        const a = -0.9 + (i / 12) * 1.8;
+        pts.push([c[0] + Math.cos(a) * 1.15, c[1] + (i / 12 - 0.5) * 1.1, c[2] + Math.sin(a) * 1.15]);
+      }
+      this.activeVfx.push({ kind: "slash", points: pts, color: [1.0, 0.25, 0.58], startMs: now, durationMs: 360 });
+    } else if (ev.tag === "gloveEmber" || ev.tag === "nescientMove" || ev.tag === "stoneShatter") {
+      const h = ev.tag === "nescientMove" ? ev.to : ev.tag === "gloveEmber" ? ev.target : ev.hex;
+      const col = ev.tag === "nescientMove" ? [0.14, 0.85, 1.0] as const : ELEM_RGB[ev.element];
+      this.activeVfx.push({ kind: "ring", points: [getPos(h, 0.28)], color: col, startMs: now, durationMs: 460 });
+    }
   }
 
   renderSnapshot(snapshot: BattleSnapshotView): void {
-    if (this.destroyed) {
-      return;
-    }
-
-    const previousMatchId = this.snapshot?.matchId;
+    if (this.destroyed) return;
+    const prevMatch = this.snapshot?.matchId;
     this.snapshot = snapshot;
-
-    // Reset stale preview whenever board state advances.
     this.pendingPreview = null;
 
-    if (previousMatchId !== undefined && previousMatchId !== snapshot.matchId) {
+    if (prevMatch !== undefined && prevMatch !== snapshot.matchId) {
       this.selectedUnitId = null;
-      this.cameraFitted = false;
+      this.unitAnims.clear();
     }
-
     if (this.selectedUnitId !== null && !snapshot.units.some((u) => u.id === this.selectedUnitId)) {
       this.selectedUnitId = null;
     }
 
-    this.rebuildUnitIndex(snapshot);
-
-    if (!this.initialized) {
-      return;
+    this.tileList = snapshot.tiles;
+    this.tileByKey.clear();
+    for (const t of snapshot.tiles) {
+      this.tileByKey.set(hexKey(t.pos), t);
     }
 
-    if (!this.cameraFitted) {
-      this.camera.fitRadius8(this.viewportWidth, this.viewportHeight, this.hexSize);
-      this.camera.applyTo(this.worldContainer);
-      this.cameraFitted = true;
-    }
-
-    this.redrawTiles(snapshot);
-    this.redrawUnits(snapshot);
-    this.redrawOverlay();
-  }
-
-  setHighlightedHexes(hexes: readonly HexDto[], kind: HighlightKind): void {
-    if (this.destroyed) {
-      return;
-    }
-
-    const bucket = this.highlights[kind];
-    bucket.clear();
-    for (const hex of hexes) {
-      bucket.set(hexKey(hex), hex);
-    }
-
-    if (this.pendingPreview !== null) {
-      const stillHighlighted =
-        this.highlights.move.has(this.pendingPreview.hexKey) ||
-        this.highlights.attack.has(this.pendingPreview.hexKey) ||
-        this.highlights.sextant.has(this.pendingPreview.hexKey);
-      if (!stillHighlighted) {
-        this.pendingPreview = null;
+    // Authoritative unit index — expand 4-hex footprint for BOTH wildNescient AND mounted!
+    this.unitAtHex.clear();
+    this.unitById.clear();
+    for (const u of snapshot.units) {
+      this.unitById.set(u.id, u);
+      if (u.kind === "wildNescient" || u.kind === "mounted") {
+        for (const h of nescientFootprintHexes(u.pos, u.facing)) {
+          this.unitAtHex.set(hexKey(h), u);
+        }
+      } else {
+        this.unitAtHex.set(hexKey(u.pos), u);
       }
     }
 
-    if (!this.initialized) {
-      return;
-    }
+    this.instanceDirty = true;
+  }
 
-    this.redrawHighlightKind(kind);
-    this.redrawOverlay();
+  setHighlightedHexes(hexes: readonly HexDto[], kind: HighlightKind): void {
+    if (this.destroyed) return;
+    const bucket = this.highlights[kind];
+    bucket.clear();
+    for (const h of hexes) {
+      bucket.set(hexKey(h), h);
+    }
+    if (this.pendingPreview !== null) {
+      const stillValid =
+        this.highlights.move.has(this.pendingPreview.hexKey) ||
+        this.highlights.attack.has(this.pendingPreview.hexKey) ||
+        this.highlights.sextant.has(this.pendingPreview.hexKey);
+      if (!stillValid) {
+        this.pendingPreview = null;
+      }
+    }
+    this.instanceDirty = true;
   }
 
   onInteraction(listener: (ev: HexInteractionEvent) => void): () => void {
     this.listeners.add(listener);
-    return () => {
-      this.listeners.delete(listener);
-    };
+    return () => { this.listeners.delete(listener); };
   }
 
-  resize(width: number, height: number): void {
-    if (this.destroyed) {
-      return;
-    }
-    const safeW = Math.max(1, Math.floor(width));
-    const safeH = Math.max(1, Math.floor(height));
-    this.viewportWidth = safeW;
-    this.viewportHeight = safeH;
-
-    if (!this.initialized) {
-      return;
-    }
-
-    this.app.renderer.resize(safeW, safeH);
-    if (!this.cameraFitted) {
-      this.camera.fitRadius8(safeW, safeH, this.hexSize);
-      this.cameraFitted = true;
-    } else {
-      this.camera.setViewport(safeW, safeH, this.hexSize);
-    }
-    this.camera.applyTo(this.worldContainer);
+  resize(_width: number, _height: number): void {
+    // Canvas auto-sizes cleanly to getBoundingClientRect() * dpr each frame.
   }
 
   destroy(): void {
-    if (this.destroyed) {
-      return;
-    }
+    if (this.destroyed) return;
     this.destroyed = true;
+    cancelAnimationFrame(this.rafId);
+    this.canvas.removeEventListener("pointerdown", this.handlePointerDown);
+    window.removeEventListener("pointermove", this.handlePointerMove);
+    window.removeEventListener("pointerup", this.handlePointerUp);
+    this.canvas.removeEventListener("wheel", this.handleWheel);
+    window.removeEventListener("keydown", this.handleKeyDown);
     this.listeners.clear();
-    this.unitAtHex.clear();
-    this.unitById.clear();
-    this.highlights.move.clear();
-    this.highlights.attack.clear();
-    this.highlights.sextant.clear();
-    this.pendingPreview = null;
-    this.hoveredHex = null;
-    this.hoveredKey = null;
-    this.activeUnitHalo = null;
-
-    if (!this.initialized) {
-      return;
-    }
-
-    this.detachInputListeners();
-    if (this.boundTick !== null) {
-      this.app.ticker.remove(this.boundTick);
-      this.boundTick = null;
-    }
-
-    this.clearUnitLayer();
-    this.app.destroy({ removeView: true }, { children: true, texture: true });
-    this.initialized = false;
+    this.canvas.remove();
   }
 
-  private async initialize(): Promise<void> {
-    const resolution = Math.min(window.devicePixelRatio || 1, 2);
-    await this.app.init({
-      width: this.viewportWidth,
-      height: this.viewportHeight,
-      backgroundColor: this.backgroundColor,
-      antialias: true,
-      autoDensity: true,
-      resolution,
-    });
-
-    if (this.destroyed) {
-      this.app.destroy({ removeView: true }, { children: true, texture: true });
-      return;
-    }
-
-    const canvas = this.app.canvas;
-    canvas.style.display = "block";
-    canvas.style.width = "100%";
-    canvas.style.height = "100%";
-    canvas.style.touchAction = "none";
-    canvas.style.userSelect = "none";
-
-    this.host.appendChild(canvas);
-    this.app.stage.addChild(this.worldContainer);
-
-    this.camera.fitRadius8(this.viewportWidth, this.viewportHeight, this.hexSize);
-    this.camera.applyTo(this.worldContainer);
-    this.cameraFitted = true;
-
-    this.initialized = true;
-    this.attachInputListeners(canvas);
-
-    this.boundTick = (ticker: Ticker): void => {
-      if (this.destroyed) {
-        return;
-      }
-      this.camera.update(ticker.deltaMS);
-      this.camera.applyTo(this.worldContainer);
-      this.pulseTimeSec += ticker.deltaMS * 0.001;
-      if (this.activeUnitHalo !== null) {
-        const pulse = 0.65 + 0.35 * Math.sin(this.pulseTimeSec * 4.2);
-        this.activeUnitHalo.alpha = pulse;
-      }
-    };
-    this.app.ticker.add(this.boundTick);
-
-    if (this.snapshot !== null) {
-      this.redrawTiles(this.snapshot);
-      this.redrawUnits(this.snapshot);
-    } else {
-      this.drawEmptyLattice();
-    }
-    this.redrawHighlightKind("sextant");
-    this.redrawHighlightKind("move");
-    this.redrawHighlightKind("attack");
-    this.redrawOverlay();
+  private emit(ev: HexInteractionEvent): void {
+    for (const listener of this.listeners) listener(ev);
   }
 
-  private drawEmptyLattice(): void {
-    const g = this.tileGraphics;
-    g.clear();
-    const outerR = this.hexSize * 0.965;
-    for (let x = -8; x <= 8; x++) {
-      for (let z = -8; z <= 8; z++) {
-        const y = -x - z;
-        if (Math.max(Math.abs(x), Math.abs(y), Math.abs(z)) > 8) {
-          continue;
-        }
-        const center = hexToPixel({ x, y, z }, this.hexSize);
-        const outer = hexCornerPoints(center.x, center.y, outerR);
-        g.poly([outer[0], outer[1], outer[2], outer[3], outer[4], outer[5]]);
-        g.fill({ color: 0x1a2230, alpha: 0.92 });
-        g.stroke({ color: 0x384963, width: 1.4, alpha: 0.95 });
-      }
-    }
-  }
-
-  private attachInputListeners(canvas: HTMLCanvasElement): void {
-    const localPoint = (e: PointerEvent | WheelEvent): Point2D => {
-      const rect = canvas.getBoundingClientRect();
-      return {
-        x: e.clientX - rect.left,
-        y: e.clientY - rect.top,
-      };
-    };
-
-    this.boundPointerDown = (e: PointerEvent): void => {
-      canvas.setPointerCapture(e.pointerId);
-      const pt = localPoint(e);
-      this.camera.onPointerDown(e.pointerId, pt.x, pt.y, performance.now());
-    };
-
-    this.boundPointerMove = (e: PointerEvent): void => {
-      const pt = localPoint(e);
-      this.camera.onPointerMove(e.pointerId, pt.x, pt.y, performance.now());
-
-      if (e.pointerType === "mouse" && !this.camera.isDragging()) {
-        const world = this.camera.screenToWorld(pt.x, pt.y);
-        const hex = pixelToHex(world.x, world.y, this.hexSize);
-        this.setHoveredHex(hex);
-      }
-    };
-
-    this.boundPointerUp = (e: PointerEvent): void => {
-      if (canvas.hasPointerCapture(e.pointerId)) {
-        canvas.releasePointerCapture(e.pointerId);
-      }
-      const pt = localPoint(e);
-      const tapPoint = this.camera.onPointerUp(e.pointerId, pt.x, pt.y);
-      if (tapPoint !== null) {
-        this.handleTap(tapPoint.x, tapPoint.y);
-      }
-    };
-
-    this.boundPointerCancel = (e: PointerEvent): void => {
-      if (canvas.hasPointerCapture(e.pointerId)) {
-        canvas.releasePointerCapture(e.pointerId);
-      }
-      this.camera.onPointerCancel(e.pointerId);
-    };
-
-    this.boundPointerLeave = (): void => {
-      this.setHoveredHex(null);
-    };
-
-    this.boundWheel = (e: WheelEvent): void => {
-      e.preventDefault();
-      const pt = localPoint(e);
-      this.camera.onWheel(pt.x, pt.y, e.deltaY);
-    };
-
-    canvas.addEventListener("pointerdown", this.boundPointerDown);
-    canvas.addEventListener("pointermove", this.boundPointerMove);
-    canvas.addEventListener("pointerup", this.boundPointerUp);
-    canvas.addEventListener("pointercancel", this.boundPointerCancel);
-    canvas.addEventListener("pointerleave", this.boundPointerLeave);
-    canvas.addEventListener("wheel", this.boundWheel, { passive: false });
-  }
-
-  private detachInputListeners(): void {
-    const canvas = this.app.canvas;
-    if (this.boundPointerDown !== null) {
-      canvas.removeEventListener("pointerdown", this.boundPointerDown);
-      this.boundPointerDown = null;
-    }
-    if (this.boundPointerMove !== null) {
-      canvas.removeEventListener("pointermove", this.boundPointerMove);
-      this.boundPointerMove = null;
-    }
-    if (this.boundPointerUp !== null) {
-      canvas.removeEventListener("pointerup", this.boundPointerUp);
-      this.boundPointerUp = null;
-    }
-    if (this.boundPointerCancel !== null) {
-      canvas.removeEventListener("pointercancel", this.boundPointerCancel);
-      this.boundPointerCancel = null;
-    }
-    if (this.boundPointerLeave !== null) {
-      canvas.removeEventListener("pointerleave", this.boundPointerLeave);
-      this.boundPointerLeave = null;
-    }
-    if (this.boundWheel !== null) {
-      canvas.removeEventListener("wheel", this.boundWheel);
-      this.boundWheel = null;
-    }
-  }
-
-  private setHoveredHex(hex: HexDto | null): void {
-    const nextKey = hex === null ? null : hexKey(hex);
-    if (nextKey === this.hoveredKey) {
-      return;
-    }
-    this.hoveredHex = hex;
-    this.hoveredKey = nextKey;
-    this.emit({ tag: "hoverHex", hex });
-    if (this.initialized) {
-      this.redrawOverlay();
-    }
-  }
-
-  private handleTap(screenX: number, screenY: number): void {
-    const world = this.camera.screenToWorld(screenX, screenY);
-    const hex = pixelToHex(world.x, world.y, this.hexSize);
-
-    if (hex === null) {
-      this.pendingPreview = null;
-      this.selectedUnitId = null;
-      this.emit({ tag: "selectUnit", unitId: null });
-      this.refreshSelectionVisuals();
-      return;
-    }
-
+  private handleHexClick(hex: HexDto): void {
     const key = hexKey(hex);
 
-    // Second tap on the previewed destination/target confirms immediately.
     if (this.pendingPreview !== null && this.pendingPreview.hexKey === key) {
-      const confirmed = this.pendingPreview.action;
+      const act = this.pendingPreview.action;
       this.pendingPreview = null;
-      this.emit({ tag: "confirmAction", action: confirmed });
-      this.redrawOverlay();
+      this.instanceDirty = true;
+      this.emit({ tag: "confirmAction", action: act });
       return;
     }
 
     const inAttack = this.highlights.attack.has(key);
-    const inSextant = this.highlights.sextant.has(key);
     const inMove = this.highlights.move.has(key);
+    const activeId = this.snapshot?.actionQueue[0] ?? null;
+    const activeUnit = activeId !== null ? this.unitById.get(activeId) : undefined;
+    const occupant = this.unitAtHex.get(key);
 
-    if (inAttack || inSextant) {
-      const activeId = this.snapshot?.actionQueue[0] ?? null;
-      const activeUnit = activeId === null ? undefined : this.unitById.get(activeId);
+    if (inAttack) {
       let action: PlyAction = { tag: "targetSingle", target: hex };
       if (activeUnit !== undefined && activeUnit.weapon === "bow") {
         const dx = hex.x - activeUnit.pos.x;
         const dy = hex.y - activeUnit.pos.y;
         const dz = hex.z - activeUnit.pos.z;
-        const dir =
+        const dir: Direction =
           dz < 0 && dx >= 0 && dy > 0 ? "north"
           : dx > 0 && dy <= 0 && dz < 0 ? "northeast"
           : dy < 0 && dx > 0 && dz >= 0 ? "southeast"
@@ -527,17 +1248,31 @@ export class PixiHexSurface implements BattleHexSurface {
         action = { tag: "targetBow", dir, targets: [hex] };
       }
       this.pendingPreview = { hexKey: key, hex, action };
+      this.instanceDirty = true;
       this.emit({ tag: "previewAction", action });
-      this.redrawOverlay();
       return;
     }
 
-    const occupant = this.unitAtHex.get(key);
+    // Mounting an adjacent wild Nescient when a Scient is active
+    if (
+      activeUnit !== undefined &&
+      activeUnit.kind === "scient" &&
+      occupant !== undefined &&
+      occupant.kind === "wildNescient" &&
+      nescientFootprintHexes(occupant.pos, occupant.facing).some((h) => hexDistance(activeUnit.pos, h) === 1)
+    ) {
+      const action: PlyAction = { tag: "mount", nescientHex: occupant.pos };
+      this.pendingPreview = { hexKey: key, hex, action };
+      this.instanceDirty = true;
+      this.emit({ tag: "previewAction", action });
+      return;
+    }
+
     if (inMove && occupant === undefined) {
       const action: PlyAction = { tag: "move", dest: hex };
       this.pendingPreview = { hexKey: key, hex, action };
+      this.instanceDirty = true;
       this.emit({ tag: "previewAction", action });
-      this.redrawOverlay();
       return;
     }
 
@@ -549,411 +1284,555 @@ export class PixiHexSurface implements BattleHexSurface {
       this.selectedUnitId = null;
       this.emit({ tag: "selectUnit", unitId: null });
     }
-    this.refreshSelectionVisuals();
+    this.instanceDirty = true;
   }
 
-  private refreshSelectionVisuals(): void {
-    if (!this.initialized) {
-      return;
+  private pickHexAtClient(clientX: number, clientY: number): HexDto | null {
+    if (this.lastVP === null) return null;
+    const inv = inv4(this.lastVP);
+    if (inv === null) return null;
+    const rect = this.canvas.getBoundingClientRect();
+    const nx = ((clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
+    const ny = 1 - ((clientY - rect.top) / Math.max(1, rect.height)) * 2;
+
+    const unproj = (nz: number): [number, number, number] => {
+      const x = (inv[0] ?? 0) * nx + (inv[4] ?? 0) * ny + (inv[8] ?? 0) * nz + (inv[12] ?? 0);
+      const y = (inv[1] ?? 0) * nx + (inv[5] ?? 0) * ny + (inv[9] ?? 0) * nz + (inv[13] ?? 0);
+      const z = (inv[2] ?? 0) * nx + (inv[6] ?? 0) * ny + (inv[10] ?? 0) * nz + (inv[14] ?? 0);
+      const w = (inv[3] ?? 0) * nx + (inv[7] ?? 0) * ny + (inv[11] ?? 0) * nz + (inv[15] ?? 0);
+      return [x / w, y / w, z / w];
+    };
+    const p0 = unproj(-1);
+    const p1 = unproj(1);
+    const dx = p1[0] - p0[0], dy = p1[1] - p0[1], dz = p1[2] - p0[2];
+    if (Math.abs(dy) < 1e-6) return null;
+
+    // Exact elevated prism top-face ray test (takes closest hit along camera ray!)
+    let bestHex: HexDto | null = null;
+    let bestT = Infinity;
+    for (const tile of this.tileList) {
+      const h = tileHeightFromComp(tile.comp);
+      const t = (h - p0[1]) / dy;
+      if (t <= 0 || t >= bestT) continue;
+      const hx = p0[0] + dx * t;
+      const hz = p0[2] + dz * t;
+      const [cx, cz] = hexWorldXZ(tile.pos);
+      const lx = Math.abs(hx - cx);
+      const lz = Math.abs(hz - cz);
+      const dHex = Math.max(lx, 0.5 * lx + 0.8660254 * lz) / 0.8660254;
+      if (dHex <= 0.98) {
+        bestT = t;
+        bestHex = tile.pos;
+      }
     }
-    if (this.snapshot !== null) {
-      this.redrawUnits(this.snapshot);
-    }
-    this.redrawOverlay();
+    if (bestHex !== null) return bestHex;
+
+    // Fallback to mid-board plane
+    const tf = (0.5 - p0[1]) / dy;
+    if (tf <= 0) return null;
+    return pixelToHex(p0[0] + dx * tf, p0[2] + dz * tf, 1.0);
   }
 
-  private emit(ev: HexInteractionEvent): void {
-    for (const listener of this.listeners) {
-      listener(ev);
-    }
-  }
-
-  private rebuildUnitIndex(snapshot: BattleSnapshotView): void {
-    this.unitAtHex.clear();
-    this.unitById.clear();
-
-    for (const unit of snapshot.units) {
-      this.unitById.set(unit.id, unit);
-      if (unit.kind === "wildNescient") {
-        for (const tile of nescientFootprintHexes(unit.pos, unit.facing)) {
-          this.unitAtHex.set(hexKey(tile), unit);
+  private initEmptyBoard(): void {
+    const empty: TileView[] = [];
+    for (let x = -HEX_RADIUS; x <= HEX_RADIUS; x++) {
+      for (let z = -HEX_RADIUS; z <= HEX_RADIUS; z++) {
+        const y = -x - z;
+        if (Math.max(Math.abs(x), Math.abs(y), Math.abs(z)) <= HEX_RADIUS) {
+          empty.push({ pos: { x, y, z }, comp: { earth: 40, fire: 40, wind: 40, ice: 60 } });
         }
-      } else {
-        this.unitAtHex.set(hexKey(unit.pos), unit);
       }
     }
+    this.tileList = empty;
+    for (const t of empty) this.tileByKey.set(hexKey(t.pos), t);
+    this.instanceDirty = true;
   }
 
-  private redrawTiles(snapshot: BattleSnapshotView): void {
-    const signature = `${snapshot.matchId}:${snapshot.seq}:${snapshot.tiles.length}:${snapshot.fieldPrimary}`;
-    if (signature === this.lastTileSignature) {
-      return;
+  private uploadInstances(): void {
+    const n = this.tileList.length;
+    if (n === 0) return;
+    const posH = new Float32Array(n * 3);
+    const comp = new Float32Array(n * 4);
+    const flags = new Float32Array(n * 4);
+    const activeUnitId = this.snapshot?.actionQueue[0] ?? null;
+
+    for (let i = 0; i < n; i++) {
+      const tile = this.tileList[i]!;
+      const k = hexKey(tile.pos);
+      const [wx, wz] = hexWorldXZ(tile.pos);
+      posH[i * 3 + 0] = wx;
+      posH[i * 3 + 1] = wz;
+      posH[i * 3 + 2] = tileHeightFromComp(tile.comp);
+
+      comp[i * 4 + 0] = tile.comp.earth / 255;
+      comp[i * 4 + 1] = tile.comp.fire / 255;
+      comp[i * 4 + 2] = tile.comp.wind / 255;
+      comp[i * 4 + 3] = tile.comp.ice / 255;
+
+      const u = this.unitAtHex.get(k);
+      const isPending = this.pendingPreview !== null && this.pendingPreview.hexKey === k;
+      const isSelected = u !== undefined && (u.id === this.selectedUnitId || u.id === activeUnitId);
+      const isHovered = this.hoveredKey === k;
+
+      const hl = this.highlights.attack.has(k) ? 2
+               : this.highlights.move.has(k) ? 1
+               : this.highlights.sextant.has(k) ? 3 : 0;
+
+      flags[i * 4 + 0] = isPending ? 3 : isSelected ? 2 : isHovered ? 1 : 0;
+      flags[i * 4 + 1] = hl;
+      flags[i * 4 + 2] = u !== undefined ? (u.side === "defender" ? 1 : -1) : 0;
+      flags[i * 4 + 3] = u !== undefined ? elemIndex(u.primary) : 0;
     }
-    this.lastTileSignature = signature;
 
-    const g = this.tileGraphics;
-    g.clear();
-
-    const outerR = this.hexSize * 0.965;
-    const innerR = this.hexSize * 0.68;
-
-    // Subtle field-primary ambient rim beneath the crystal hex lattice.
-    const fieldTint = elementColor(snapshot.fieldPrimary);
-
-    for (const tile of snapshot.tiles) {
-      const center = hexToPixel(tile.pos, this.hexSize);
-      const baseColor = stoneToColor(tile.comp);
-      const density = Math.min(1, stoneWeight(tile.comp) / MAX_STONE_WEIGHT);
-
-      const outer = hexCornerPoints(center.x, center.y, outerR);
-      const inner = hexCornerPoints(center.x, center.y, innerR);
-
-      // Base hex silhouette.
-      g.poly([outer[0], outer[1], outer[2], outer[3], outer[4], outer[5]]);
-      g.fill({ color: baseColor });
-      g.stroke({ color: lightenColor(baseColor, 0.22), width: 1.5, alpha: 0.72 });
-
-      // Beveled crystalline edge facets (lit upper-left, shaded lower-right).
-      const facetAlpha = 0.22 + density * 0.34;
-      const litColor = lightenColor(baseColor, 0.36 + density * 0.2);
-      const midColor = lightenColor(baseColor, 0.08);
-      const shadeColor = darkenColor(baseColor, 0.36);
-
-      const facetColors = [midColor, shadeColor, shadeColor, midColor, litColor, litColor] as const;
-      for (let i = 0; i < 6; i++) {
-        const next = (i + 1) % 6;
-        const o0 = outer[i];
-        const o1 = outer[next];
-        const i1 = inner[next];
-        const i0 = inner[i];
-        const fc = facetColors[i];
-        if (o0 === undefined || o1 === undefined || i1 === undefined || i0 === undefined || fc === undefined) {
-          continue;
-        }
-        g.poly([o0, o1, i1, i0]);
-        g.fill({ color: fc, alpha: facetAlpha });
-      }
-
-      // Inner crystal crown sheen proportional to tile armor weight.
-      g.poly([inner[0], inner[1], inner[2], inner[3], inner[4], inner[5]]);
-      g.fill({ color: lightenColor(baseColor, 0.14 + density * 0.18), alpha: 0.16 + density * 0.28 });
-
-      if (density > 0.12) {
-        // Specular diagonal glint proportional to density.
-        g.moveTo(inner[4].x, inner[4].y);
-        g.lineTo(inner[5].x, inner[5].y);
-        g.lineTo(inner[0].x, inner[0].y);
-        g.stroke({ color: lightenColor(fieldTint, 0.55), width: 1, alpha: 0.14 + density * 0.34 });
-      }
-    }
+    const gl = this.gl;
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.instPosHBuf); gl.bufferData(gl.ARRAY_BUFFER, posH, gl.DYNAMIC_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.instCompBuf); gl.bufferData(gl.ARRAY_BUFFER, comp, gl.DYNAMIC_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.instFlagsBuf); gl.bufferData(gl.ARRAY_BUFFER, flags, gl.DYNAMIC_DRAW);
+    this.instanceDirty = false;
   }
 
-  private redrawHighlightKind(kind: HighlightKind): void {
-    const g = this.highlightGraphics[kind];
-    g.clear();
-
-    const bucket = this.highlights[kind];
-    if (bucket.size === 0) {
-      return;
-    }
-
-    const style = HIGHLIGHT_STYLES[kind];
-    const radius = kind === "sextant" ? this.hexSize * 0.88 : this.hexSize * 0.91;
-
-    for (const hex of bucket.values()) {
-      const center = hexToPixel(hex, this.hexSize);
-      g.poly(regularHexPoints(center.x, center.y, radius));
-      g.fill({ color: style.fill, alpha: style.fillAlpha });
-      g.stroke({
-        color: style.stroke,
-        width: kind === "attack" ? 2.4 : 2.0,
-        alpha: style.strokeAlpha,
-      });
-
-      if (kind === "attack") {
-        // Crisp inner corner cross-ticks distinguish attack targets on small screens.
-        const r = this.hexSize * 0.38;
-        g.moveTo(center.x - r, center.y - r * 0.4);
-        g.lineTo(center.x - r * 0.55, center.y - r * 0.85);
-        g.moveTo(center.x + r, center.y + r * 0.4);
-        g.lineTo(center.x + r * 0.55, center.y + r * 0.85);
-        g.stroke({ color: style.stroke, width: 1.5, alpha: 0.72 });
-      }
-    }
+  private async preloadAllMeshes(): Promise<void> {
+    await Promise.all(ALL_MESH_IDS.map((id) => this.loadMesh(id).catch(() => undefined)));
   }
 
-  private clearUnitLayer(): void {
-    this.activeUnitHalo = null;
-    const removed = this.unitLayer.removeChildren();
-    for (const child of removed) {
-      child.destroy({ children: true, texture: true });
+  private async loadMesh(id: string): Promise<void> {
+    if (this.meshes.has(id) || this.destroyed) return;
+    const resp = await fetch(`${this.baseAssetUrl}/${id}.fmesh`);
+    if (!resp.ok || this.destroyed) return;
+    const ab = await resp.arrayBuffer();
+    if (this.destroyed) return;
+    const dv = new DataView(ab);
+    const hLen = dv.getUint32(0, true);
+    const meta = JSON.parse(new TextDecoder().decode(new Uint8Array(ab, 4, hLen))) as {
+      tris: number;
+      worldScale?: boolean;
+      saddleY?: number;
+      bMin: [number, number, number];
+      bMax: [number, number, number];
+    };
+    const floats = new Float32Array(ab, 4 + hLen);
+    const vCount = meta.tris * 3;
+
+    // Position-averaged smooth normals for watertight pixel-constant silhouette rim
+    const accMap = new Map<string, [number, number, number]>();
+    for (let i = 0; i < vCount; i++) {
+      const o = i * 12;
+      const pk = `${Math.round((floats[o] ?? 0) * 2000)},${Math.round((floats[o + 1] ?? 0) * 2000)},${Math.round((floats[o + 2] ?? 0) * 2000)}`;
+      let acc = accMap.get(pk);
+      if (acc === undefined) { acc = [0, 0, 0]; accMap.set(pk, acc); }
+      acc[0] += floats[o + 3] ?? 0;
+      acc[1] += floats[o + 4] ?? 0;
+      acc[2] += floats[o + 5] ?? 0;
     }
-  }
+    const smoothNorms = new Float32Array(vCount * 3);
+    for (let i = 0; i < vCount; i++) {
+      const o = i * 12;
+      const pk = `${Math.round((floats[o] ?? 0) * 2000)},${Math.round((floats[o + 1] ?? 0) * 2000)},${Math.round((floats[o + 2] ?? 0) * 2000)}`;
+      const acc = accMap.get(pk)!;
+      const len = Math.hypot(acc[0], acc[1], acc[2]) || 1;
+      smoothNorms[i * 3 + 0] = acc[0] / len;
+      smoothNorms[i * 3 + 1] = acc[1] / len;
+      smoothNorms[i * 3 + 2] = acc[2] / len;
+    }
 
-  private redrawUnits(snapshot: BattleSnapshotView): void {
-    this.clearUnitLayer();
+    const gl = this.gl;
+    const vao = gl.createVertexArray()!;
+    gl.bindVertexArray(vao);
+    const buf = gl.createBuffer()!;
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.bufferData(gl.ARRAY_BUFFER, floats, gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 48, 0);
+    gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 48, 12);
+    gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 3, gl.FLOAT, false, 48, 24);
+    gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 3, gl.FLOAT, false, 48, 36);
+    const snBuf = gl.createBuffer()!;
+    gl.bindBuffer(gl.ARRAY_BUFFER, snBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, smoothNorms, gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(4); gl.vertexAttribPointer(4, 3, gl.FLOAT, false, 0, 0);
+    gl.bindVertexArray(null);
 
-    const activeUnitId = snapshot.actionQueue[0] ?? null;
-
-    // Draw wildNescient bodies first so smaller riders/scients remain legible on overlaps.
-    const sorted = [...snapshot.units].sort((a, b) => {
-      const rank = (k: BattleUnitView["kind"]): number => (k === "wildNescient" ? 0 : k === "mounted" ? 1 : 2);
-      return rank(a.kind) - rank(b.kind);
+    this.meshes.set(id, {
+      vao,
+      vertCount: vCount,
+      worldScale: Boolean(meta.worldScale),
+      saddleY: typeof meta.saddleY === "number" ? meta.saddleY : 1.45,
+      bMin: meta.bMin,
+      bSize: [meta.bMax[0] - meta.bMin[0], meta.bMax[1] - meta.bMin[1], meta.bMax[2] - meta.bMin[2]],
     });
-
-    for (const unit of sorted) {
-      const isActive = unit.id === activeUnitId;
-      const isSelected = unit.id === this.selectedUnitId;
-      const node = this.buildUnitNode(unit, isActive, isSelected);
-      this.unitLayer.addChild(node);
-    }
   }
 
-  private buildUnitNode(unit: BattleUnitView, isActive: boolean, isSelected: boolean): Container {
-    const group = new Container();
-    const center = hexToPixel(unit.pos, this.hexSize);
-    const elemHex = elementColor(unit.primary);
-    const bodyHex = stoneToColor(unit.comp);
-    const sideHex = SIDE_ACCENT[unit.side];
-    const facingAngle = directionAngleRad(unit.facing);
-    const hpRatio = unit.maxHp > 0 ? Math.max(0, Math.min(1, unit.hp / unit.maxHp)) : 0;
+  private ensureHiFbo(tw: number, th: number): void {
+    const gl = this.gl;
+    if (this.hiFbo !== null && this.hiW === tw && this.hiH === th) return;
+    if (this.hiFbo !== null) {
+      gl.deleteFramebuffer(this.hiFbo);
+      gl.deleteTexture(this.hiTex);
+      gl.deleteRenderbuffer(this.hiDepth);
+    }
+    this.hiW = tw; this.hiH = th;
+    this.hiTex = gl.createTexture()!;
+    gl.bindTexture(gl.TEXTURE_2D, this.hiTex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, tw, th, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    this.hiDepth = gl.createRenderbuffer()!;
+    gl.bindRenderbuffer(gl.RENDERBUFFER, this.hiDepth);
+    gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, tw, th);
+    this.hiFbo = gl.createFramebuffer()!;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.hiFbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.hiTex, 0);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, this.hiDepth);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  }
 
-    if (isActive) {
-      const halo = new Graphics();
-      const haloRadius = unit.kind === "wildNescient" ? this.hexSize * 1.15 : this.hexSize * 0.86;
-      halo.circle(center.x, center.y, haloRadius);
-      halo.stroke({ color: 0xfff3b0, width: 3.2, alpha: 0.9 });
-      halo.circle(center.x, center.y, haloRadius + 4.5);
-      halo.stroke({ color: elemHex, width: 1.5, alpha: 0.48 });
-      this.activeUnitHalo = halo;
-      group.addChild(halo);
+  private computeSunRig(): { dir: [number, number, number]; sunCol: [number, number, number]; skyCol: [number, number, number] } {
+    const el = (this.sunElev * Math.PI) / 180;
+    const az = (this.sunAzim * Math.PI) / 180;
+    const dir: [number, number, number] = [Math.cos(el) * Math.sin(az), Math.sin(el), Math.cos(el) * Math.cos(az)];
+    const lowT = Math.max(0, Math.min(1, 1.0 - (this.sunElev - 10) / 40));
+    return {
+      dir,
+      sunCol: [1.0, 0.96 - 0.14 * lowT, 0.92 - 0.30 * lowT],
+      skyCol: [0.46 - 0.08 * lowT, 0.64 - 0.06 * lowT, 0.92],
+    };
+  }
+
+  private readonly loop = (ts: number): void => {
+    if (this.destroyed) return;
+    const dt = Math.min(0.05, Math.max(0.001, (ts - this.lastFrameTs) * 0.001));
+    this.lastFrameTs = ts;
+
+    if (Math.abs(this.pitch - this.targetPitch) > 0.08) {
+      this.pitch += (this.targetPitch - this.pitch) * Math.min(1, dt * 10);
     }
 
-    if (isSelected) {
-      const sel = new Graphics();
-      sel.poly(regularHexPoints(center.x, center.y, this.hexSize * 0.89));
-      sel.stroke({ color: 0xffffff, width: 2.2, alpha: 0.95 });
-      group.addChild(sel);
+    this.renderFrame(ts, dt);
+    this.rafId = requestAnimationFrame(this.loop);
+  };
+
+  private renderFrame(ts: number, dt: number): void {
+    const gl = this.gl;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const rect = this.canvas.getBoundingClientRect();
+    const w = Math.max(1, Math.round(rect.width * dpr));
+    const h = Math.max(1, Math.round(rect.height * dpr));
+    if (this.canvas.width !== w || this.canvas.height !== h) {
+      this.canvas.width = w;
+      this.canvas.height = h;
     }
 
-    const g = new Graphics();
+    if (this.instanceDirty) {
+      this.uploadInstances();
+    }
 
-    if (unit.kind === "wildNescient") {
-      this.drawWildNescient(g, unit, center, bodyHex, elemHex, sideHex, facingAngle);
-    } else if (unit.kind === "mounted") {
-      this.drawMounted(g, center, bodyHex, elemHex, sideHex, facingAngle);
+    const useRetro = this.retroMode !== "hd";
+    const retroShaderMode = this.retroMode.startsWith("snes_") ? 2 : 1;
+    let rw = w, rh = h, retroW = w, retroH = h;
+    if (useRetro) {
+      retroH = this.retroMode === "snes_224" ? 224 : this.retroMode === "snes_hi" ? 288 : 240;
+      retroW = Math.max(160, Math.round(retroH * (w / Math.max(1, h))));
+      rw = retroW * 2;
+      rh = retroH * 2;
+      this.ensureHiFbo(rw, rh);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.hiFbo);
     } else {
-      this.drawScient(g, center, bodyHex, elemHex, sideHex, facingAngle);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     }
 
-    // Radial HP ring arc around the unit anchor hex.
-    const ringR = unit.kind === "wildNescient" ? this.hexSize * 0.64 : this.hexSize * 0.58;
-    const startAngle = -Math.PI / 2;
-    g.circle(center.x, center.y, ringR);
-    g.stroke({ color: 0x0b1017, width: 4.4, alpha: 0.85 });
-    if (hpRatio > 0) {
-      g.moveTo(
-        center.x + ringR * Math.cos(startAngle),
-        center.y + ringR * Math.sin(startAngle),
-      );
-      g.arc(center.x, center.y, ringR, startAngle, startAngle + Math.PI * 2 * hpRatio);
-      g.stroke({ color: hpRatioColor(hpRatio), width: 2.6, cap: "round", alpha: 0.98 });
+    gl.viewport(0, 0, rw, rh);
+    gl.clearColor(0.02, 0.022, 0.032, 1.0);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
+    const pitchRad = (Math.min(89.6, Math.max(12, this.pitch)) * Math.PI) / 180;
+    const effYaw = this.retroMode.startsWith("snes_") ? Math.round(this.yaw / 30) * 30 : this.yaw;
+    const yawRad = (effYaw * Math.PI) / 180;
+    const dist = 54 / this.zoom;
+    const eye: [number, number, number] = [
+      dist * Math.cos(pitchRad) * Math.sin(yawRad),
+      dist * Math.sin(pitchRad),
+      dist * Math.cos(pitchRad) * Math.cos(yawRad),
+    ];
+    this.lastEye = eye;
+    const vp = mul4(perspective((32 * Math.PI) / 180, rw / Math.max(1, rh), 0.5, 220), lookAt(eye, [0, 0.6, 0], [0, 1, 0]));
+    this.lastVP = vp;
+
+    const sun = this.computeSunRig();
+
+    // Pass 0: Ray-Traced Dark Hex-Tiled Equanimity Planetary Globe Horizon
+    const invVP = inv4(vp);
+    if (invVP !== null) {
+      gl.disable(gl.DEPTH_TEST);
+      gl.depthMask(false);
+      gl.disable(gl.CULL_FACE);
+      gl.disable(gl.BLEND);
+      gl.useProgram(this.skyProg);
+      gl.bindVertexArray(this.skyVao);
+      gl.uniformMatrix4fv(this.skyLoc["invVP"]!, false, invVP);
+      gl.uniform3fv(this.skyLoc["sunDir"]!, sun.dir);
+      gl.uniform3fv(this.skyLoc["sunCol"]!, sun.sunCol);
+      gl.uniform3fv(this.skyLoc["skyCol"]!, sun.skyCol);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      gl.enable(gl.DEPTH_TEST);
+      gl.depthMask(true);
+      gl.enable(gl.CULL_FACE);
     }
 
-    // Facing chevron oriented strictly along the Lean stepVector projection.
-    const fDist = this.hexSize * 0.72;
-    const tip = rotatePoint(center.x, center.y, fDist + 5.5, 0, facingAngle);
-    const wingL = rotatePoint(center.x, center.y, fDist - 2.5, -5, facingAngle);
-    const wingR = rotatePoint(center.x, center.y, fDist - 2.5, 5, facingAngle);
-    g.poly([tip, wingL, wingR]);
-    g.fill({ color: sideHex });
-    g.stroke({ color: 0x0b1017, width: 1 });
+    // Pass 1: 217-Hex Additive Eaton Battlefield
+    const camDist = Math.hypot(eye[0], eye[1], eye[2]);
+    const distFactor = Math.max(0, Math.min(1, (camDist - 22) / 50));
+    const boardDim = 1.0 - 0.26 * distFactor;
 
-    // Elemental primary crest gem.
-    const gemX = center.x;
-    const gemY = center.y + this.hexSize * 0.42;
-    g.poly([
-      { x: gemX, y: gemY - 5 },
-      { x: gemX + 4.5, y: gemY },
-      { x: gemX, y: gemY + 5 },
-      { x: gemX - 4.5, y: gemY },
-    ]);
-    g.fill({ color: elemHex });
-    g.stroke({ color: 0x0b1017, width: 1.2 });
+    gl.useProgram(this.hexProg);
+    gl.bindVertexArray(this.hexVao);
+    gl.uniformMatrix4fv(this.hexLoc["vp"]!, false, vp);
+    gl.uniform1f(this.hexLoc["radius"]!, 0.94);
+    gl.uniform3fv(this.hexLoc["colE"]!, EATON_PLATES.earth);
+    gl.uniform3fv(this.hexLoc["colF"]!, EATON_PLATES.fire);
+    gl.uniform3fv(this.hexLoc["colW"]!, EATON_PLATES.wind);
+    gl.uniform3fv(this.hexLoc["colI"]!, EATON_PLATES.ice);
+    gl.uniform1f(this.hexLoc["boardDim"]!, boardDim);
+    gl.uniform1f(this.hexLoc["distFactor"]!, distFactor);
+    gl.uniform3fv(this.hexLoc["sunDir"]!, sun.dir);
+    gl.uniform3fv(this.hexLoc["sunCol"]!, sun.sunCol);
+    gl.uniform3fv(this.hexLoc["skyCol"]!, sun.skyCol);
+    gl.uniform3fv(this.hexLoc["eyePos"]!, eye);
+    gl.drawArraysInstanced(gl.TRIANGLES, 0, this.hexVertCount, this.tileList.length);
 
-    group.addChild(g);
+    // Pass 2: Monolith-Avatars & 4-Hex Large-Hexagon Nescients
+    if (this.snapshot !== null) {
+      const tSec = ts * 0.001;
+      const rimScale = useRetro ? (retroShaderMode === 2 ? 0.95 : 1.15) : dpr;
+      const outlinePx = (0.35 + (2.0 - 0.35) * distFactor) * rimScale;
 
-    // Compact numeric HP pill below crest for quick mobile readability.
-    const hpText = new Text({
-      text: `${unit.hp}`,
-      style: {
-        fontFamily: "system-ui, -apple-system, sans-serif",
-        fontSize: Math.max(9, Math.round(this.hexSize * 0.3)),
-        fontWeight: "700",
-        fill: 0xf8fafc,
-        stroke: { color: 0x090d14, width: 3 },
-      },
-    });
-    hpText.anchor.set(0.5, 0.5);
-    hpText.position.set(center.x, center.y - this.hexSize * 0.62);
-    group.addChild(hpText);
+      const drawMesh = (
+        mesh: LoadedMesh | undefined,
+        wx: number, wy: number, wz: number,
+        tint: readonly [number, number, number],
+        facingRad: number,
+        hoverVal: number,
+        skipPedestal: boolean,
+        useOutline: boolean,
+        bounce: readonly [number, number, number],
+      ): void => {
+        if (mesh === undefined) return;
+        if (useOutline && outlinePx > 0.05) {
+          gl.useProgram(this.outlineProg);
+          gl.bindVertexArray(mesh.vao);
+          gl.uniformMatrix4fv(this.outlineLoc["vp"]!, false, vp);
+          gl.uniform3f(this.outlineLoc["worldPos"]!, wx, wy, wz);
+          gl.uniform3fv(this.outlineLoc["bMin"]!, mesh.bMin);
+          gl.uniform3fv(this.outlineLoc["bSize"]!, mesh.bSize);
+          gl.uniform1f(this.outlineLoc["targetH"]!, 2.0);
+          gl.uniform1f(this.outlineLoc["worldScale"]!, mesh.worldScale ? 1.0 : 0.0);
+          gl.uniform1f(this.outlineLoc["facing"]!, facingRad);
+          gl.uniform1f(this.outlineLoc["hoverY"]!, hoverVal);
+          gl.uniform2f(this.outlineLoc["viewport"]!, rw, rh);
+          gl.uniform1f(this.outlineLoc["outlinePx"]!, outlinePx);
+          gl.uniform3fv(this.outlineLoc["tint"]!, tint);
+          gl.uniform1f(this.outlineLoc["skipPedestal"]!, skipPedestal ? 1.0 : 0.0);
+          gl.disable(gl.BLEND);
+          gl.depthMask(true);
+          gl.enable(gl.CULL_FACE);
+          gl.cullFace(gl.FRONT);
+          gl.drawArrays(gl.TRIANGLES, 0, mesh.vertCount);
+        }
 
-    return group;
+        gl.useProgram(this.unitProg);
+        gl.bindVertexArray(mesh.vao);
+        gl.uniformMatrix4fv(this.unitLoc["vp"]!, false, vp);
+        gl.uniform3f(this.unitLoc["worldPos"]!, wx, wy, wz);
+        gl.uniform3fv(this.unitLoc["bMin"]!, mesh.bMin);
+        gl.uniform3fv(this.unitLoc["bSize"]!, mesh.bSize);
+        gl.uniform1f(this.unitLoc["targetH"]!, 2.0);
+        gl.uniform1f(this.unitLoc["worldScale"]!, mesh.worldScale ? 1.0 : 0.0);
+        gl.uniform1f(this.unitLoc["facing"]!, facingRad);
+        gl.uniform1f(this.unitLoc["hoverY"]!, hoverVal);
+        gl.uniform3fv(this.unitLoc["eyePos"]!, eye);
+        gl.uniform3fv(this.unitLoc["tint"]!, tint);
+        gl.uniform1f(this.unitLoc["distFactor"]!, distFactor);
+        gl.uniform1f(this.unitLoc["skipPedestal"]!, skipPedestal ? 1.0 : 0.0);
+        gl.uniform3fv(this.unitLoc["sunDir"]!, sun.dir);
+        gl.uniform3fv(this.unitLoc["sunCol"]!, sun.sunCol);
+        gl.uniform3fv(this.unitLoc["skyCol"]!, sun.skyCol);
+        gl.uniform3fv(this.unitLoc["tileBounce"]!, bounce);
+
+        gl.disable(gl.BLEND);
+        gl.depthMask(true);
+        gl.disable(gl.CULL_FACE);
+        gl.uniform1f(this.unitLoc["stage"]!, 0.0);
+        gl.drawArrays(gl.TRIANGLES, 0, mesh.vertCount);
+
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+        gl.depthMask(false);
+        gl.enable(gl.CULL_FACE);
+        gl.cullFace(gl.FRONT);
+        gl.uniform1f(this.unitLoc["stage"]!, 1.0);
+        gl.drawArrays(gl.TRIANGLES, 0, mesh.vertCount);
+        gl.cullFace(gl.BACK);
+        gl.uniform1f(this.unitLoc["stage"]!, 2.0);
+        gl.drawArrays(gl.TRIANGLES, 0, mesh.vertCount);
+        gl.depthMask(true);
+        gl.disable(gl.BLEND);
+      };
+
+      const padMesh = this.meshes.get("nescient_pad");
+      const alphaLerp = Math.min(1, dt * 11);
+
+      for (const unit of this.snapshot.units) {
+        const tint = ELEM_RGB[unit.primary];
+        const targetFacing = dirFacingRad(unit.facing);
+
+        if (unit.kind === "wildNescient" || unit.kind === "mounted") {
+          const fpHexes = nescientFootprintHexes(unit.pos, unit.facing);
+          let maxH = 0.2;
+          let sumX = 0, sumZ = 0;
+          const avgBounce: [number, number, number] = [0, 0, 0];
+          const count = Math.max(1, fpHexes.length);
+          for (const fh of fpHexes) {
+            const tile = this.tileByKey.get(hexKey(fh));
+            const th = tile !== undefined ? tileHeightFromComp(tile.comp) : 0.4;
+            if (th > maxH) maxH = th;
+            const [fx, fz] = hexWorldXZ(fh);
+            sumX += fx; sumZ += fz;
+            const b = tile !== undefined ? tileBounceRGB(tile.comp) : [0.2, 0.24, 0.3] as const;
+            avgBounce[0] += b[0] / count; avgBounce[1] += b[1] / count; avgBounce[2] += b[2] / count;
+            drawMesh(padMesh, fx, th, fz, tint, 0.0, 0.0, false, false, b);
+          }
+          const tx = sumX / count, tz = sumZ / count;
+          let anim = this.unitAnims.get(unit.id);
+          if (anim === undefined) {
+            anim = { wx: tx, wy: maxH, wz: tz, facingRad: targetFacing };
+            this.unitAnims.set(unit.id, anim);
+          } else {
+            anim.wx += (tx - anim.wx) * alphaLerp;
+            anim.wy += (maxH - anim.wy) * alphaLerp;
+            anim.wz += (tz - anim.wz) * alphaLerp;
+            anim.facingRad += angleDelta(anim.facingRad, targetFacing) * alphaLerp;
+          }
+          const nMesh = this.meshes.get(NESCIENT_MESH_BY_ELEM[unit.primary]);
+          const hov = (0.5 + 0.5 * Math.sin(tSec * 1.7 + unit.id)) * 0.10;
+          drawMesh(nMesh, anim.wx, anim.wy, anim.wz, tint, anim.facingRad, hov, true, true, avgBounce);
+
+          if (unit.kind === "mounted" && nMesh !== undefined) {
+            const rMesh = this.meshes.get(scientMeshId(unit.weapon, unit.id));
+            drawMesh(rMesh, anim.wx, anim.wy + nMesh.saddleY - 0.12 + hov, anim.wz, tint, anim.facingRad, hov * 0.35, true, true, tint);
+          }
+        } else {
+          const tile = this.tileByKey.get(hexKey(unit.pos));
+          const th = tile !== undefined ? tileHeightFromComp(tile.comp) : 0.4;
+          const [tx, tz] = hexWorldXZ(unit.pos);
+          const bounce = tile !== undefined ? tileBounceRGB(tile.comp) : [0.2, 0.24, 0.3] as const;
+          let anim = this.unitAnims.get(unit.id);
+          if (anim === undefined) {
+            anim = { wx: tx, wy: th, wz: tz, facingRad: targetFacing };
+            this.unitAnims.set(unit.id, anim);
+          } else {
+            anim.wx += (tx - anim.wx) * alphaLerp;
+            anim.wy += (th - anim.wy) * alphaLerp;
+            anim.wz += (tz - anim.wz) * alphaLerp;
+            anim.facingRad += angleDelta(anim.facingRad, targetFacing) * alphaLerp;
+          }
+          const sMesh = this.meshes.get(scientMeshId(unit.weapon, unit.id));
+          const hov = (0.5 + 0.5 * Math.sin(tSec * 2.0 + unit.id * 1.15)) * 0.08;
+          drawMesh(sMesh, anim.wx, anim.wy, anim.wz, tint, anim.facingRad, hov, false, true, bounce);
+        }
+      }
+    }
+
+    // Pass 3: Additive 3D Geometric Combat VFX (Arcs, Beams, Slashes, Pulse Rings)
+    this.renderVfx(ts, vp);
+
+    // Optional Retro Resolve Pass (HD is default — zero overhead when off)
+    if (useRetro && this.hiTex !== null) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.viewport(0, 0, w, h);
+      gl.disable(gl.DEPTH_TEST);
+      gl.disable(gl.CULL_FACE);
+      gl.disable(gl.BLEND);
+      gl.useProgram(this.retroProg);
+      gl.bindVertexArray(this.retroVao);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, this.hiTex);
+      gl.uniform1i(this.retroLoc["hiTex"]!, 0);
+      gl.uniform2i(this.retroLoc["retroSize"]!, retroW, retroH);
+      gl.uniform1i(this.retroLoc["mode"]!, retroShaderMode);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
   }
 
-  private drawScient(
-    g: Graphics,
-    center: Point2D,
-    bodyHex: number,
-    elemHex: number,
-    sideHex: number,
-    facingAngle: number,
-  ): void {
-    const s = this.hexSize;
-    // Shadow disc.
-    g.circle(center.x, center.y + 3, s * 0.42);
-    g.fill({ color: 0x000000, alpha: 0.36 });
+  private renderVfx(nowMs: number, vp: Float32Array): void {
+    if (this.activeVfx.length === 0) return;
+    const gl = this.gl;
+    gl.useProgram(this.vfxProg);
+    gl.bindVertexArray(this.vfxVao);
+    gl.uniformMatrix4fv(this.vfxLoc["vp"]!, false, vp);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+    gl.depthMask(false);
 
-    // Shielded diamond cloak silhouette.
-    const cloak = [
-      rotatePoint(center.x, center.y, s * 0.46, 0, facingAngle),
-      rotatePoint(center.x, center.y, -s * 0.08, -s * 0.34, facingAngle),
-      rotatePoint(center.x, center.y, -s * 0.44, -s * 0.16, facingAngle),
-      rotatePoint(center.x, center.y, -s * 0.44, s * 0.16, facingAngle),
-      rotatePoint(center.x, center.y, -s * 0.08, s * 0.34, facingAngle),
-    ];
-    g.poly(cloak);
-    g.fill({ color: darkenColor(bodyHex, 0.18) });
-    g.stroke({ color: sideHex, width: 2 });
-
-    // Inner helm/shoulder crest.
-    g.circle(center.x, center.y, s * 0.2);
-    g.fill({ color: lightenColor(elemHex, 0.22) });
-    g.stroke({ color: 0x0b1017, width: 1.4 });
-  }
-
-  private drawMounted(
-    g: Graphics,
-    center: Point2D,
-    bodyHex: number,
-    elemHex: number,
-    sideHex: number,
-    facingAngle: number,
-  ): void {
-    const s = this.hexSize;
-    // Shadow disc.
-    g.circle(center.x, center.y + 3.5, s * 0.56);
-    g.fill({ color: 0x000000, alpha: 0.42 });
-
-    // Lower armored mount chassis (broad hexagonal beast frame).
-    const mount = [
-      rotatePoint(center.x, center.y, s * 0.56, 0, facingAngle),
-      rotatePoint(center.x, center.y, s * 0.18, -s * 0.46, facingAngle),
-      rotatePoint(center.x, center.y, -s * 0.48, -s * 0.38, facingAngle),
-      rotatePoint(center.x, center.y, -s * 0.58, 0, facingAngle),
-      rotatePoint(center.x, center.y, -s * 0.48, s * 0.38, facingAngle),
-      rotatePoint(center.x, center.y, s * 0.18, s * 0.46, facingAngle),
-    ];
-    g.poly(mount);
-    g.fill({ color: darkenColor(bodyHex, 0.32) });
-    g.stroke({ color: sideHex, width: 2.2 });
-
-    // Upper rider chevron banner clearly separating mounted from solo scient.
-    const rider = [
-      rotatePoint(center.x, center.y, s * 0.36, 0, facingAngle),
-      rotatePoint(center.x, center.y, -s * 0.2, -s * 0.26, facingAngle),
-      rotatePoint(center.x, center.y, -s * 0.08, 0, facingAngle),
-      rotatePoint(center.x, center.y, -s * 0.2, s * 0.26, facingAngle),
-    ];
-    g.poly(rider);
-    g.fill({ color: lightenColor(elemHex, 0.2) });
-    g.stroke({ color: 0xffffff, width: 1.4 });
-  }
-
-  private drawWildNescient(
-    g: Graphics,
-    unit: BattleUnitView,
-    headCenter: Point2D,
-    bodyHex: number,
-    elemHex: number,
-    sideHex: number,
-    facingAngle: number,
-  ): void {
-    const s = this.hexSize;
-    const footprint = nescientFootprintHexes(unit.pos, unit.facing);
-
-    // 4-hex carapace plates linking tail, flanks, and head.
-    for (let i = 0; i < footprint.length; i++) {
-      const hex = footprint[i];
-      if (hex === undefined) {
+    for (let i = this.activeVfx.length - 1; i >= 0; i--) {
+      const fx = this.activeVfx[i]!;
+      const t = (nowMs - fx.startMs) / fx.durationMs;
+      if (t >= 1) {
+        this.activeVfx.splice(i, 1);
         continue;
       }
-      const p = hexToPixel(hex, s);
-      const plateR = i === 0 ? s * 0.84 : s * 0.72;
-      g.poly(regularHexPoints(p.x, p.y, plateR));
-      g.fill({ color: darkenColor(bodyHex, i === 0 ? 0.18 : 0.4), alpha: i === 0 ? 0.92 : 0.78 });
-      g.stroke({ color: elemHex, width: i === 0 ? 2.6 : 1.6, alpha: i === 0 ? 0.95 : 0.72 });
+      const alpha = Math.sin(t * Math.PI);
+      gl.uniform4f(this.vfxLoc["color"]!, fx.color[0], fx.color[1], fx.color[2], alpha);
 
-      if (i > 0) {
-        g.moveTo(headCenter.x, headCenter.y);
-        g.lineTo(p.x, p.y);
-        g.stroke({ color: lightenColor(elemHex, 0.25), width: 3.2, alpha: 0.45 });
+      if (fx.kind === "ring") {
+        const c = fx.points[0]!;
+        const r = 0.45 + t * 1.65;
+        const segs = 24;
+        const arr = new Float32Array((segs + 1) * 3);
+        for (let s = 0; s <= segs; s++) {
+          const a = (s / segs) * Math.PI * 2;
+          arr[s * 3 + 0] = c[0] + Math.cos(a) * r;
+          arr[s * 3 + 1] = c[1];
+          arr[s * 3 + 2] = c[2] + Math.sin(a) * r;
+        }
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.vfxBuf);
+        gl.bufferData(gl.ARRAY_BUFFER, arr, gl.DYNAMIC_DRAW);
+        gl.drawArrays(gl.LINE_STRIP, 0, segs + 1);
+      } else {
+        const arr = new Float32Array(fx.points.length * 3);
+        for (let k = 0; k < fx.points.length; k++) {
+          const p = fx.points[k]!;
+          arr[k * 3 + 0] = p[0];
+          arr[k * 3 + 1] = p[1];
+          arr[k * 3 + 2] = p[2];
+        }
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.vfxBuf);
+        gl.bufferData(gl.ARRAY_BUFFER, arr, gl.DYNAMIC_DRAW);
+        gl.drawArrays(gl.LINE_STRIP, 0, fx.points.length);
       }
     }
 
-    // Horned crown head crest anchored on `unit.pos`.
-    const head = [
-      rotatePoint(headCenter.x, headCenter.y, s * 0.56, 0, facingAngle),
-      rotatePoint(headCenter.x, headCenter.y, s * 0.14, -s * 0.44, facingAngle),
-      rotatePoint(headCenter.x, headCenter.y, -s * 0.34, -s * 0.24, facingAngle),
-      rotatePoint(headCenter.x, headCenter.y, -s * 0.46, 0, facingAngle),
-      rotatePoint(headCenter.x, headCenter.y, -s * 0.34, s * 0.24, facingAngle),
-      rotatePoint(headCenter.x, headCenter.y, s * 0.14, s * 0.44, facingAngle),
-    ];
-    g.poly(head);
-    g.fill({ color: darkenColor(bodyHex, 0.08) });
-    g.stroke({ color: sideHex, width: 2.2 });
+    gl.depthMask(true);
+    gl.disable(gl.BLEND);
   }
 
-  private redrawOverlay(): void {
-    const g = this.overlayGraphics;
-    g.clear();
-
-    if (this.hoveredHex !== null) {
-      const c = hexToPixel(this.hoveredHex, this.hexSize);
-      g.poly(regularHexPoints(c.x, c.y, this.hexSize * 0.95));
-      g.stroke({ color: 0xe2e8f0, width: 1.8, alpha: 0.72 });
-    }
-
-    if (this.pendingPreview !== null) {
-      const destCenter = hexToPixel(this.pendingPreview.hex, this.hexSize);
-      const isAttack = this.pendingPreview.action.tag !== "move";
-      const accent = isAttack ? 0xfda4af : 0x5eead4;
-
-      g.poly(regularHexPoints(destCenter.x, destCenter.y, this.hexSize * 0.98));
-      g.fill({ color: accent, alpha: 0.2 });
-      g.stroke({ color: 0xffffff, width: 2.8, alpha: 0.98 });
-
-      const originId = this.selectedUnitId ?? this.snapshot?.actionQueue[0] ?? null;
-      const originUnit = originId === null ? undefined : this.unitById.get(originId);
-      if (originUnit !== undefined) {
-        const originCenter = hexToPixel(originUnit.pos, this.hexSize);
-        const dx = destCenter.x - originCenter.x;
-        const dy = destCenter.y - originCenter.y;
-        const len = Math.hypot(dx, dy);
-        if (len > 4) {
-          const angle = Math.atan2(dy, dx);
-          g.moveTo(originCenter.x, originCenter.y);
-          g.lineTo(destCenter.x, destCenter.y);
-          g.stroke({ color: accent, width: 3.4, cap: "round", alpha: 0.85 });
-
-          const tip = { x: destCenter.x, y: destCenter.y };
-          const left = rotatePoint(tip.x, tip.y, -11, -6.5, angle);
-          const right = rotatePoint(tip.x, tip.y, -11, 6.5, angle);
-          g.poly([tip, left, right]);
-          g.fill({ color: 0xffffff });
-        }
+  private createProgram(vsSrc: string, fsSrc: string): WebGLProgram {
+    const gl = this.gl;
+    const compile = (type: number, src: string): WebGLShader => {
+      const sh = gl.createShader(type)!;
+      gl.shaderSource(sh, src);
+      gl.compileShader(sh);
+      if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+        throw new Error(gl.getShaderInfoLog(sh) ?? "Shader compile error");
       }
+      return sh;
+    };
+    const p = gl.createProgram()!;
+    gl.attachShader(p, compile(gl.VERTEX_SHADER, vsSrc));
+    gl.attachShader(p, compile(gl.FRAGMENT_SHADER, fsSrc));
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+      throw new Error(gl.getProgramInfoLog(p) ?? "Program link error");
     }
+    return p;
   }
 }

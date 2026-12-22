@@ -1,6 +1,6 @@
 import type { BattleSnapshotView, PlyAction } from "./generated/equanimity_wire";
-import { PixiHexSurface } from "./hex/renderer";
-import { PixiJuiceDispatcher } from "./juice/effects";
+import { WebGLHexSurface } from "./hex/renderer";
+import { WebGLJuiceDispatcher } from "./juice/effects";
 import { EquanimityNetClient } from "./net/client";
 import { DomBattleHud } from "./ui/hud";
 
@@ -15,7 +15,7 @@ function boot(): void {
   root.style.height = "100vh";
   root.style.margin = "0";
   root.style.overflow = "hidden";
-  root.style.background = "#0f141c";
+  root.style.background = "#050507";
 
   const canvasHost = document.createElement("div");
   canvasHost.style.position = "absolute";
@@ -31,15 +31,21 @@ function boot(): void {
   const params = new URLSearchParams(window.location.search);
   const rawMatchId = Number(params.get("matchId") ?? "1");
   const matchId = Number.isInteger(rawMatchId) && rawMatchId > 0 ? rawMatchId : 1;
-  const authToken = params.get("token") ?? undefined;
-  const localPlayerId = authToken === "p2" ? 2 : 1;
+  const authToken = params.get("token") ?? "dev-p1";
+  const localPlayerId = authToken === "p2" || authToken === "dev-p2" ? 2 : 1;
   const wsProto = window.location.protocol === "https:" ? "wss:" : "ws:";
   const wsUrl = params.get("ws") ?? `${wsProto}//${window.location.host}/ws/matches/${matchId}`;
 
-  const net = new EquanimityNetClient(authToken !== undefined ? { authToken } : {});
-  const hexSurface = new PixiHexSurface({ container: canvasHost });
-  const juice = new PixiJuiceDispatcher();
+  const net = new EquanimityNetClient({ authToken });
+  const hexSurface = new WebGLHexSurface({ container: canvasHost });
+  const juice = new WebGLJuiceDispatcher({
+    onVisualVfx: (ev) => hexSurface.emitVfx(ev),
+  });
   const hud = new DomBattleHud(hudHost);
+  hud.attachViewControls({
+    onCamera: (preset) => hexSurface.setCameraPreset(preset),
+    onRetro: (mode) => hexSurface.setRetroMode(mode),
+  });
 
   let selectedUnitId: number | null = null;
   let lastSnapshot: BattleSnapshotView | null = null;
@@ -75,6 +81,20 @@ function boot(): void {
   const submitPlyAction = (action: PlyAction): void => {
     const snap = net.getState().snapshot;
     const actorId = snap?.actionQueue[0] ?? selectedUnitId ?? 1;
+    const actor = snap?.units.find((u) => u.id === actorId);
+    if (actor !== undefined) {
+      if (action.tag === "targetBow") {
+        juice.emit({ tag: "bowVolley", origin: actor.pos, dir: action.dir, targets: action.targets });
+      } else if (action.tag === "targetSingle") {
+        if (actor.weapon === "wand") {
+          juice.emit({ tag: "wandSurge", origin: actor.pos, line: [action.target], element: actor.primary, isHeal: false });
+        } else if (actor.weapon === "glove") {
+          juice.emit({ tag: "gloveEmber", origin: actor.pos, target: action.target, element: actor.primary });
+        } else {
+          juice.emit({ tag: "swordStrike", origin: actor.pos, target: action.target, damage: 25 });
+        }
+      }
+    }
     net.sendCommand({
       tag: "submitAction",
       matchId,

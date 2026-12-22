@@ -1,5 +1,7 @@
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::Arc;
+use tower_http::services::ServeDir;
 
 use equanimity_server::actor::SingleThreadBattleActor;
 use equanimity_server::agents::{AgentMode, AgentStatus, AgentSupervisor, HostedAgentSpec};
@@ -53,7 +55,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         rate_limiter: Arc::new(RateLimiter::new(120)),
     };
 
-    let router = build_router(state);
+    let client_dir = std::env::var("EQUANIMITY_CLIENT_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("client/dist"));
+    let router = if client_dir.is_dir() {
+        tracing::info!("serving static WebGL2 client from {}", client_dir.display());
+        build_router(state).fallback_service(ServeDir::new(client_dir))
+    } else {
+        build_router(state)
+    };
     let listener = tokio::net::TcpListener::bind(bind_addr).await?;
     tracing::info!("equanimity-server listening on http://{bind_addr}");
     axum::serve(listener, router).await?;
