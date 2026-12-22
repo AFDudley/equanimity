@@ -1,5 +1,13 @@
 import type { BattleHudSurface, NetStoreState } from "../contracts";
-import type { BattleSnapshotView, BattleUnitView, PlyAction, WeaponKind, WireRefusal } from "../generated/equanimity_wire";
+import type {
+  ActionPreviewView,
+  BattleSnapshotView,
+  BattleUnitView,
+  PlyAction,
+  UnitImpactPreview,
+  WeaponKind,
+  WireRefusal,
+} from "../generated/equanimity_wire";
 import type { ProjectedUnitAnchor } from "../hex/renderer";
 import { UnitInspectorPanel } from "./inspector";
 import {
@@ -498,13 +506,135 @@ const HUD_CSS = `
   margin-bottom: 2px;
 }
 .eq-world-hp-track {
-  height: 3px;
+  position: relative;
+  height: 4px;
   background: #2A1214;
+  overflow: hidden;
 }
 .eq-world-hp-fill {
-  height: 100%;
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
   background: #39FF88;
   transition: width 180ms linear;
+}
+@keyframes eqPreviewPulse {
+  0%, 100% { opacity: 0.96; }
+  50% { opacity: 0.35; }
+}
+.eq-world-hp-delta {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  display: none;
+  animation: eqPreviewPulse 0.72s ease-in-out infinite;
+}
+.eq-world-hp-delta[data-kind="damage"] {
+  background: #FF2A2A;
+}
+.eq-world-hp-delta[data-kind="heal"] {
+  background: #39FF88;
+}
+.eq-world-preview-tag {
+  display: none;
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 4px);
+  transform: translateX(-50%);
+  padding: 2px 6px;
+  background: rgba(5, 5, 7, 0.96);
+  border: 1px solid #FF2A2A;
+  color: #FF5555;
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.eq-world-preview-tag[data-visible="true"] { display: block; }
+.eq-world-preview-tag[data-tone="ko"] {
+  background: #FF2A2A;
+  border-color: #FFF2A6;
+  color: #050507;
+}
+.eq-world-preview-tag[data-tone="shield"] {
+  border-color: #00E5FF;
+  color: #00E5FF;
+}
+.eq-world-preview-tag[data-tone="heal"] {
+  border-color: #39FF88;
+  color: #39FF88;
+}
+.eq-world-preview-tag[data-tone="dot"] {
+  border-color: #FF9E1B;
+  color: #FF9E1B;
+}
+.eq-world-hp[data-impacted="true"] {
+  box-shadow: 0 0 0 1px #FFF2A6;
+}
+
+.eq-hud-bottom-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  pointer-events: none;
+}
+
+.eq-hud-preview-strip {
+  pointer-events: auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  padding: 5px 8px;
+  border: 1px solid var(--eq-border-strong);
+  background: rgba(5, 5, 7, 0.94);
+  max-width: 100%;
+}
+.eq-hud-preview-title {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--eq-accent-cyan);
+}
+.eq-hud-preview-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border: 1px solid var(--eq-border);
+  background: #101218;
+  font-size: 10px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.eq-hud-preview-chip[data-tone="damage"] { border-color: #FF2A2A; color: #FF6B6B; }
+.eq-hud-preview-chip[data-tone="ko"]     { border-color: #FFF2A6; background: #FF2A2A; color: #050507; }
+.eq-hud-preview-chip[data-tone="shield"] { border-color: #00E5FF; color: #00E5FF; }
+.eq-hud-preview-chip[data-tone="heal"]   { border-color: #39FF88; color: #39FF88; }
+.eq-hud-preview-chip[data-tone="dot"]    { border-color: #FF9E1B; color: #FF9E1B; }
+
+.eq-hud-roster-impact {
+  font-size: 9px;
+  font-weight: 800;
+  margin-left: 4px;
+}
+.eq-hud-roster-impact[data-tone="damage"] { color: #FF5555; }
+.eq-hud-roster-impact[data-tone="ko"]     { color: #FF2A2A; }
+.eq-hud-roster-impact[data-tone="shield"] { color: #00E5FF; }
+.eq-hud-roster-impact[data-tone="heal"]   { color: #39FF88; }
+.eq-hud-roster-impact[data-tone="dot"]    { color: #FF9E1B; }
+
+.eq-hud-btn-attack-quick[data-active-preview="true"] {
+  background: #FFF2A6;
+  color: #050507;
+  outline: 1px solid #00E5FF;
+  outline-offset: -2px;
 }
 
 @keyframes eqPopupRise {
@@ -1039,6 +1169,7 @@ export class DomBattleHud implements BattleHudSurface {
 
   private readonly inspector: UnitInspectorPanel;
 
+  private readonly previewStripEl: HTMLDivElement;
   private readonly quickTargetsWrap: HTMLDivElement;
   private readonly confirmBtn: HTMLButtonElement;
   private readonly passBtn: HTMLButtonElement;
@@ -1048,6 +1179,7 @@ export class DomBattleHud implements BattleHudSurface {
   private readonly actionListeners = new Set<(action: PlyAction) => void>();
   private readonly selectUnitListeners = new Set<(unitId: number) => void>();
   private readonly quickTargetListeners = new Set<(targetUnitId: number) => void>();
+  private readonly hoverQuickTargetListeners = new Set<(targetUnitId: number | null) => void>();
 
   private localPlayerId = 1;
   private localTurnActive = true;
@@ -1055,6 +1187,10 @@ export class DomBattleHud implements BattleHudSurface {
   private lastPropSelectedUnitId: number | null = null;
   private queuePreviewUnitId: number | null = null;
   private pendingAction: PlyAction | null = null;
+  private activePreview: ActionPreviewView | null = null;
+  private quickTargetPreviews = new Map<number, ActionPreviewView>();
+  private lastQuickTargetsKey = "";
+  private hoveredQuickTargetId: number | null = null;
   private dismissedRefusal: WireRefusal | null = null;
   private canSubmit = false;
   private destroyed = false;
@@ -1349,7 +1485,15 @@ export class DomBattleHud implements BattleHudSurface {
     middle.appendChild(rightRail);
     this.root.appendChild(middle);
 
-    // Bottom action bar
+    // Bottom stack: live multi-unit damage preview strip + action bar
+    const bottomStack = document.createElement("div");
+    bottomStack.className = "eq-hud-bottom-stack";
+
+    this.previewStripEl = document.createElement("div");
+    this.previewStripEl.className = "eq-hud-preview-strip";
+    this.previewStripEl.hidden = true;
+    bottomStack.appendChild(this.previewStripEl);
+
     const actionBar = document.createElement("footer");
     actionBar.className = "eq-hud-actionbar";
     actionBar.setAttribute("aria-label", "Battle actions");
@@ -1390,7 +1534,8 @@ export class DomBattleHud implements BattleHudSurface {
     actionBar.appendChild(this.passBtn);
     actionBar.appendChild(this.retreatBtn);
     actionBar.appendChild(this.surrenderBtn);
-    this.root.appendChild(actionBar);
+    bottomStack.appendChild(actionBar);
+    this.root.appendChild(bottomStack);
 
     mount.appendChild(this.root);
   }
@@ -1532,24 +1677,193 @@ export class DomBattleHud implements BattleHudSurface {
     this.surrenderBtn.disabled = !this.canSubmit;
 
     // Render 1-click ATTACK quick-target buttons whenever enemies are in legalTargets (zero 3D occlusion!)
-    const qtFrag = document.createDocumentFragment();
+    // Preserve existing button DOM nodes while hovering so mouseenter/mouseleave never flicker!
+    this.renderQuickTargetButtons(snapshot);
+    this.renderPreviewStrip();
+  }
+
+  private describeImpact(
+    imp: UnitImpactPreview,
+    unit: BattleUnitView | null,
+  ): { readonly badge: string; readonly short: string; readonly tone: "damage" | "ko" | "shield" | "heal" | "dot" } {
+    const isKo = imp.kind === "damage" && imp.nextHp === 0;
+    const isDot = imp.turns > 1;
+    const maxHp = unit?.maxHp ?? Math.max(1, imp.prevHp);
+    if (imp.kind === "heal") {
+      if (isDot) {
+        return {
+          badge: `+${imp.amount}×${imp.turns} HoT`,
+          short: `+${imp.amount}×${imp.turns}`,
+          tone: "heal",
+        };
+      }
+      return { badge: `+${imp.amount} HEAL`, short: `+${imp.amount}`, tone: "heal" };
+    }
+    if (imp.amount === 0) {
+      return { badge: "0 · TILE SHIELD", short: "0 SHIELD", tone: "shield" };
+    }
+    if (isDot) {
+      const total = imp.amount * imp.turns;
+      return {
+        badge: isKo ? `-${imp.amount}×${imp.turns} · KO!` : `-${imp.amount}×${imp.turns} DoT (-${total})`,
+        short: isKo ? `-${total} KO!` : `-${imp.amount}×${imp.turns}`,
+        tone: isKo ? "ko" : "dot",
+      };
+    }
+    if (isKo) {
+      return { badge: `-${imp.amount} · KO!`, short: `-${imp.amount} KO!`, tone: "ko" };
+    }
+    if (imp.amount < maxHp * 0.045 && imp.tileWeight >= 240) {
+      return { badge: `-${imp.amount} · TILE DEF`, short: `-${imp.amount} DEF`, tone: "shield" };
+    }
+    return { badge: `-${imp.amount}`, short: `-${imp.amount}`, tone: "damage" };
+  }
+
+  private renderQuickTargetButtons(snapshot: BattleSnapshotView | null): void {
+    const targets: BattleUnitView[] = [];
     if (this.canSubmit && snapshot !== null && snapshot.legalTargets.length > 0) {
       for (const tHex of snapshot.legalTargets) {
         const tgt = snapshot.units.find(
           (u) => u.pos.x === tHex.x && u.pos.y === tHex.y && u.pos.z === tHex.z,
         );
-        if (tgt === undefined) continue;
+        if (tgt !== undefined) targets.push(tgt);
+      }
+    }
+
+    const activeTargetHex =
+      this.hoveredQuickTargetId !== null
+        ? targets.find((u) => u.id === this.hoveredQuickTargetId)?.pos ?? null
+        : this.pendingAction?.tag === "targetSingle"
+          ? this.pendingAction.target
+          : this.pendingAction?.tag === "targetBow"
+            ? this.pendingAction.targets[0] ?? null
+            : null;
+
+    const key = targets
+      .map((u) => {
+        const pv = this.quickTargetPreviews.get(u.id);
+        const tag =
+          pv === undefined
+            ? ""
+            : pv.impacts.map((im) => `${im.unitId}:${im.kind}:${im.amount}:${im.turns}:${im.nextHp}`).join(",");
+        return `${u.id}:${u.weapon}:${tag}`;
+      })
+      .join("|");
+
+    if (key !== this.lastQuickTargetsKey) {
+      this.lastQuickTargetsKey = key;
+      const qtFrag = document.createDocumentFragment();
+      for (const tgt of targets) {
         const qb = document.createElement("button");
         qb.type = "button";
         qb.className = "eq-hud-btn eq-hud-btn-attack-quick";
-        qb.textContent = `⊕ Attack #${tgt.id} ${tgt.weapon.toUpperCase()}`;
+        qb.dataset["targetId"] = String(tgt.id);
+
+        const pv = this.quickTargetPreviews.get(tgt.id);
+        let summary = "";
+        if (pv !== undefined && pv.impacts.length > 0) {
+          const primaryImp = pv.impacts.find((im) => im.unitId === tgt.id) ?? pv.impacts[0]!;
+          const desc = this.describeImpact(primaryImp, tgt);
+          summary = pv.impacts.length > 1
+            ? ` · ${desc.short} (+${pv.impacts.length - 1})`
+            : ` · ${desc.short}`;
+        }
+        qb.textContent = `⊕ Attack #${tgt.id} ${tgt.weapon.toUpperCase()}${summary}`;
+
+        qb.addEventListener("mouseenter", () => {
+          this.hoveredQuickTargetId = tgt.id;
+          for (const l of this.hoverQuickTargetListeners) l(tgt.id);
+        });
+        qb.addEventListener("mouseleave", () => {
+          if (this.hoveredQuickTargetId === tgt.id) {
+            this.hoveredQuickTargetId = null;
+            for (const l of this.hoverQuickTargetListeners) l(null);
+          }
+        });
+        qb.addEventListener("focus", () => {
+          this.hoveredQuickTargetId = tgt.id;
+          for (const l of this.hoverQuickTargetListeners) l(tgt.id);
+        });
+        qb.addEventListener("blur", () => {
+          if (this.hoveredQuickTargetId === tgt.id) {
+            this.hoveredQuickTargetId = null;
+            for (const l of this.hoverQuickTargetListeners) l(null);
+          }
+        });
         qb.addEventListener("click", () => {
           for (const l of this.quickTargetListeners) l(tgt.id);
         });
         qtFrag.appendChild(qb);
       }
+      this.quickTargetsWrap.replaceChildren(qtFrag);
     }
-    this.quickTargetsWrap.replaceChildren(qtFrag);
+
+    // Update active-preview highlight in place without rebuilding DOM
+    for (const child of Array.from(this.quickTargetsWrap.children)) {
+      if (!(child instanceof HTMLButtonElement)) continue;
+      const tid = Number(child.dataset["targetId"] ?? "0");
+      const tgt = targets.find((u) => u.id === tid);
+      const isActive =
+        tgt !== undefined &&
+        activeTargetHex !== null &&
+        tgt.pos.x === activeTargetHex.x &&
+        tgt.pos.y === activeTargetHex.y &&
+        tgt.pos.z === activeTargetHex.z;
+      child.dataset["activePreview"] = isActive ? "true" : "false";
+    }
+  }
+
+  private renderPreviewStrip(): void {
+    const pv = this.activePreview;
+    const snap = this.lastState?.snapshot ?? null;
+    if (pv === null || pv.impacts.length === 0 || snap === null) {
+      this.previewStripEl.hidden = true;
+      return;
+    }
+    this.previewStripEl.hidden = false;
+    const frag = document.createDocumentFragment();
+
+    const title = document.createElement("span");
+    title.className = "eq-hud-preview-title";
+    title.textContent = `IMPACT PREVIEW // ${pv.impacts.length} ${pv.impacts.length === 1 ? "UNIT" : "UNITS"}`;
+    frag.appendChild(title);
+
+    for (const imp of pv.impacts) {
+      const u = findUnitById(snap, imp.unitId);
+      const desc = this.describeImpact(imp, u);
+      const chip = document.createElement("span");
+      chip.className = "eq-hud-preview-chip eq-hud-mono";
+      chip.dataset["tone"] = desc.tone;
+      const isAlly = u !== null && u.owner === this.localPlayerId && u.kind !== "wildNescient";
+      const sideTag = isAlly ? (imp.kind === "heal" ? "ALLY " : "FRIENDLY FIRE ") : "";
+      const wLabel = u !== null ? ` ${u.weapon.toUpperCase()}` : "";
+      chip.textContent = `${sideTag}#${imp.unitId}${wLabel}: ${imp.prevHp}→${imp.nextHp} (${desc.badge})`;
+      frag.appendChild(chip);
+    }
+    this.previewStripEl.replaceChildren(frag);
+  }
+
+  setActionPreview(preview: ActionPreviewView | null): void {
+    this.activePreview = preview;
+    this.renderPreviewStrip();
+    const snap = this.lastState?.snapshot ?? null;
+    this.renderQuickTargetButtons(snap);
+    if (snap !== null) {
+      this.renderRoster(snap, getActiveUnitId(snap));
+    }
+  }
+
+  setQuickTargetPreviews(previews: ReadonlyMap<number, ActionPreviewView>): void {
+    this.quickTargetPreviews = new Map(previews);
+    const snap = this.lastState?.snapshot ?? null;
+    this.renderQuickTargetButtons(snap);
+  }
+
+  onHoverQuickTarget(listener: (targetUnitId: number | null) => void): () => void {
+    this.hoverQuickTargetListeners.add(listener);
+    return () => {
+      this.hoverQuickTargetListeners.delete(listener);
+    };
   }
 
   private renderQueueAndInspector(state: NetStoreState, selectedUnitId: number | null): void {
@@ -1630,6 +1944,12 @@ export class DomBattleHud implements BattleHudSurface {
       const bAlly = b.owner === this.localPlayerId ? 0 : 1;
       return aAlly - bAlly || a.id - b.id;
     });
+    const impactByUnit = new Map<number, UnitImpactPreview>();
+    if (this.activePreview !== null) {
+      for (const imp of this.activePreview.impacts) {
+        impactByUnit.set(imp.unitId, imp);
+      }
+    }
     for (const u of sorted) {
       const btn = document.createElement("button");
       btn.type = "button";
@@ -1640,10 +1960,18 @@ export class DomBattleHud implements BattleHudSurface {
       const elVis = ELEMENT_VISUALS[u.primary];
       const pct = Math.max(0, Math.min(100, Math.round((u.hp / Math.max(1, u.maxHp)) * 100)));
       const hpColor = pct >= 60 ? "#39FF88" : pct >= 30 ? "#FF9E1B" : "#FF2A2A";
+      const imp = impactByUnit.get(u.id);
+      const impHtml =
+        imp !== undefined
+          ? (() => {
+              const d = this.describeImpact(imp, u);
+              return `<span class="eq-hud-roster-impact" data-tone="${d.tone}">${d.short}</span>`;
+            })()
+          : "";
       btn.innerHTML =
         `<span style="display:inline-block;width:7px;height:7px;background:${teamColor};${isAlly ? "" : "transform:rotate(45deg)"}"></span>` +
-        `<span><strong style="color:${elVis.color}">${weaponGlyph(u.weapon)}</strong> #${u.id} ${u.weapon.toUpperCase()}</span>` +
-        `<span class="eq-hud-mono">${u.hp}/${u.maxHp}</span>` +
+        `<span><strong style="color:${elVis.color}">${weaponGlyph(u.weapon)}</strong> #${u.id} ${u.weapon.toUpperCase()}${impHtml}</span>` +
+        `<span class="eq-hud-mono">${imp !== undefined ? `${u.hp}→${imp.nextHp}` : `${u.hp}/${u.maxHp}`}</span>` +
         `<div class="eq-hud-roster-hpbar"><div class="eq-hud-roster-hpfill" style="width:${pct}%;background:${hpColor}"></div></div>`;
       btn.addEventListener("click", () => {
         for (const l of this.selectUnitListeners) l(u.id);
@@ -1667,6 +1995,12 @@ export class DomBattleHud implements BattleHudSurface {
 
   syncWorldHpBars(anchors: readonly ProjectedUnitAnchor[], activeUnitId: number | null): void {
     const seen = new Set<number>();
+    const impactByUnit = new Map<number, UnitImpactPreview>();
+    if (this.activePreview !== null) {
+      for (const imp of this.activePreview.impacts) {
+        impactByUnit.set(imp.unitId, imp);
+      }
+    }
     const glyph = (w: WeaponKind): string =>
       w === "sword" ? "◆" : w === "bow" ? "⌃" : w === "glove" ? "◎" : "⦵";
     for (const a of anchors) {
@@ -1676,7 +2010,10 @@ export class DomBattleHud implements BattleHudSurface {
       if (el === undefined) {
         el = document.createElement("div");
         el.className = "eq-world-hp";
-        el.innerHTML = `<div class="eq-world-hp-head"><span class="lbl"></span><span class="hp"></span></div><div class="eq-world-hp-track"><div class="eq-world-hp-fill"></div></div>`;
+        el.innerHTML =
+          `<div class="eq-world-preview-tag"></div>` +
+          `<div class="eq-world-hp-head"><span class="lbl"></span><span class="hp"></span></div>` +
+          `<div class="eq-world-hp-track"><div class="eq-world-hp-fill"></div><div class="eq-world-hp-delta"></div></div>`;
         this.worldHpLayerEl.appendChild(el);
         this.worldHpNodes.set(u.id, el);
       }
@@ -1689,15 +2026,51 @@ export class DomBattleHud implements BattleHudSurface {
       el.style.top = `${(a.screenY - 6).toFixed(1)}px`;
       const isAlly = u.owner === this.localPlayerId && u.kind !== "wildNescient";
       el.dataset["team"] = u.id === activeUnitId ? "active" : isAlly ? "ally" : "enemy";
-      const pct = Math.max(0, Math.min(100, (u.hp / Math.max(1, u.maxHp)) * 100));
+      const maxHp = Math.max(1, u.maxHp);
+      const pct = Math.max(0, Math.min(100, (u.hp / maxHp) * 100));
       const lbl = el.querySelector(".lbl");
       const hp = el.querySelector(".hp");
       const fill = el.querySelector(".eq-world-hp-fill") as HTMLDivElement | null;
+      const deltaEl = el.querySelector(".eq-world-hp-delta") as HTMLDivElement | null;
+      const tagEl = el.querySelector(".eq-world-preview-tag") as HTMLDivElement | null;
+      const imp = impactByUnit.get(u.id);
+
       if (lbl !== null) lbl.textContent = `${glyph(u.weapon)}#${u.id}`;
-      if (hp !== null) hp.textContent = `${u.hp}`;
-      if (fill !== null) {
-        fill.style.width = `${pct.toFixed(1)}%`;
-        fill.style.background = pct >= 60 ? "#39FF88" : pct >= 30 ? "#FF9E1B" : "#FF2A2A";
+      if (imp !== undefined) {
+        el.dataset["impacted"] = "true";
+        const desc = this.describeImpact(imp, u);
+        if (hp !== null) hp.textContent = `${u.hp}→${imp.nextHp}`;
+        if (tagEl !== null) {
+          tagEl.dataset["visible"] = "true";
+          tagEl.dataset["tone"] = desc.tone;
+          tagEl.textContent = desc.badge;
+        }
+        const nextPct = Math.max(0, Math.min(100, (imp.nextHp / maxHp) * 100));
+        if (fill !== null) {
+          const solidPct = imp.kind === "damage" ? nextPct : pct;
+          fill.style.width = `${solidPct.toFixed(1)}%`;
+          fill.style.background = solidPct >= 60 ? "#39FF88" : solidPct >= 30 ? "#FF9E1B" : "#FF2A2A";
+        }
+        if (deltaEl !== null) {
+          const diffPct = Math.abs(pct - nextPct);
+          if (diffPct > 0.1) {
+            deltaEl.style.display = "block";
+            deltaEl.dataset["kind"] = imp.kind;
+            deltaEl.style.left = `${Math.min(pct, nextPct).toFixed(1)}%`;
+            deltaEl.style.width = `${diffPct.toFixed(1)}%`;
+          } else {
+            deltaEl.style.display = "none";
+          }
+        }
+      } else {
+        el.dataset["impacted"] = "false";
+        if (hp !== null) hp.textContent = `${u.hp}`;
+        if (tagEl !== null) tagEl.dataset["visible"] = "false";
+        if (deltaEl !== null) deltaEl.style.display = "none";
+        if (fill !== null) {
+          fill.style.width = `${pct.toFixed(1)}%`;
+          fill.style.background = pct >= 60 ? "#39FF88" : pct >= 30 ? "#FF9E1B" : "#FF2A2A";
+        }
       }
     }
     for (const [id, node] of this.worldHpNodes) {

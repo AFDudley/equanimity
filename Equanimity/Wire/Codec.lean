@@ -272,6 +272,16 @@ private def decodeStallTurns (field : NonEmptyText) (v : CborVal) : Except WireC
   if h : n ≤ maxStallTurns then .ok (StallTurns.ofProof n h)
   else .error (.invalidFieldValue field)
 
+private def encodeDotRemaining (d : DotRemaining) : CborVal :=
+  .uint (Timestamp.ofProof d.val (by
+    have := d.valid; unfold maxDotTurns maxTimestampMs at *; omega))
+
+private def decodeDotRemaining (field : NonEmptyText) (v : CborVal) : Except WireCodecError DotRemaining := do
+  let n ← decodeUintNat field v
+  match DotRemaining.parse n with
+  | .ok d => .ok d
+  | .error _ => .error (.invalidFieldValue field)
+
 private def encodeUnitId (u : UnitId) : CborVal :=
   .uint (Timestamp.ofProof u.val (by
     have := u.valid; unfold maxEntityId maxTimestampMs at *; omega))
@@ -371,6 +381,12 @@ private theorem decodeStallTurns_encodeStallTurns (field : NonEmptyText) (s : St
     decodeStallTurns field (encodeStallTurns s) = .ok s := by
   simp only [decodeStallTurns, encodeStallTurns, decodeUintNat, bind, Except.bind,
     Timestamp.ofProof, s.valid, dite_true, StallTurns.ofProof]
+
+private theorem decodeDotRemaining_encodeDotRemaining (field : NonEmptyText) (d : DotRemaining) :
+    decodeDotRemaining field (encodeDotRemaining d) = .ok d := by
+  simp only [decodeDotRemaining, encodeDotRemaining, decodeUintNat, bind, Except.bind,
+    Timestamp.ofProof, DotRemaining.parse, d.valid]
+  simp
 
 private theorem decodeUnitId_encodeUnitId (field : NonEmptyText) (u : UnitId) :
     decodeUnitId field (encodeUnitId u) = .ok u := by
@@ -724,6 +740,12 @@ def encodeBattleCommand : BattleCommand → CborVal
     .map
       [ (key "tag",        textVal "handshake")
       , (key "schemaHash", encodeSchemaHash schemaHash) ]
+  | .previewAction matchId actor action =>
+    .map
+      [ (key "tag",     textVal "previewAction")
+      , (key "actor",   encodeUnitId actor)
+      , (key "action",  encodePlyAction action)
+      , (key "matchId", encodeFieldId matchId) ]
 
 /-- Decode `BattleCommand` from a canonical tagged CBOR map sorted by `Cbor.keyLt`. -/
 def decodeBattleCommand (v : CborVal) : Except WireCodecError BattleCommand := do
@@ -767,6 +789,14 @@ def decodeBattleCommand (v : CborVal) : Except WireCodecError BattleCommand := d
       let action ← decodePlyAction vAction
       let matchId ← decodeFieldId (ne "BattleCommand.submitAction.matchId") vMatch
       .ok (.submitAction matchId actor action)
+    | "previewAction" =>
+      let vActor ← expectField (ne "BattleCommand.previewAction") "actor" eActor
+      let vAction ← expectField (ne "BattleCommand.previewAction") "action" eAction
+      let vMatch ← expectField (ne "BattleCommand.previewAction") "matchId" eMatch
+      let actor ← decodeUnitId (ne "BattleCommand.previewAction.actor") vActor
+      let action ← decodePlyAction vAction
+      let matchId ← decodeFieldId (ne "BattleCommand.previewAction.matchId") vMatch
+      .ok (.previewAction matchId actor action)
     | _ => .error (.unknownTag tag)
   | [] | [_] | _ :: _ :: _ :: _ :: _ :: _ =>
     .error (.unexpectedShape (ne "BattleCommand"))
@@ -976,6 +1006,97 @@ def decodeWireRefusal (v : CborVal) : Except WireCodecError WireRefusal := do
   | [] | _ :: _ :: _ :: _ :: _ =>
     .error (.unexpectedShape (ne "WireRefusal"))
 
+/-! ### `ImpactKind`, `UnitImpactPreview`, `ActionPreviewView` -/
+
+/-- Encode `ImpactKind` as a canonical CBOR text string matching `btProtocol`. -/
+def encodeImpactKind : ImpactKind → CborVal
+  | .damage => textVal "damage"
+  | .heal   => textVal "heal"
+
+/-- Decode `ImpactKind` from a canonical CBOR text string. -/
+def decodeImpactKind (v : CborVal) : Except WireCodecError ImpactKind := do
+  let tag ← decodeUnitTag (ne "ImpactKind") v
+  match tag.raw with
+  | "damage" => .ok .damage
+  | "heal"   => .ok .heal
+  | _        => .error (.unknownTag tag)
+
+/-- Encode `UnitImpactPreview` as a canonical CBOR map sorted by `Cbor.keyLt`. -/
+def encodeUnitImpactPreview (u : UnitImpactPreview) : CborVal :=
+  .map
+    [ (key "pos",        encodeHexDto u.pos)
+    , (key "kind",       encodeImpactKind u.kind)
+    , (key "turns",      encodeDotRemaining u.turns)
+    , (key "amount",     encodeStatVal u.amount)
+    , (key "nextHp",     encodeStatVal u.nextHp)
+    , (key "prevHp",     encodeStatVal u.prevHp)
+    , (key "unitId",     encodeUnitId u.unitId)
+    , (key "tileWeight", encodeWeightVal u.tileWeight) ]
+
+/-- Decode `UnitImpactPreview` from a canonical CBOR map sorted by `Cbor.keyLt`. -/
+def decodeUnitImpactPreview (v : CborVal) : Except WireCodecError UnitImpactPreview := do
+  let entries ← asMapEntries (ne "UnitImpactPreview") v
+  let (vPos, r1)        ← popField (ne "UnitImpactPreview") "pos" entries
+  let (vKind, r2)       ← popField (ne "UnitImpactPreview") "kind" r1
+  let (vTurns, r3)      ← popField (ne "UnitImpactPreview") "turns" r2
+  let (vAmount, r4)     ← popField (ne "UnitImpactPreview") "amount" r3
+  let (vNextHp, r5)     ← popField (ne "UnitImpactPreview") "nextHp" r4
+  let (vPrevHp, r6)     ← popField (ne "UnitImpactPreview") "prevHp" r5
+  let (vUnitId, r7)     ← popField (ne "UnitImpactPreview") "unitId" r6
+  let (vTileWeight, r8) ← popField (ne "UnitImpactPreview") "tileWeight" r7
+  expectEnd (ne "UnitImpactPreview") r8
+  let pos        ← decodeHexDto vPos
+  let kind       ← decodeImpactKind vKind
+  let turns      ← decodeDotRemaining (ne "UnitImpactPreview.turns") vTurns
+  let amount     ← decodeStatVal (ne "UnitImpactPreview.amount") vAmount
+  let nextHp     ← decodeStatVal (ne "UnitImpactPreview.nextHp") vNextHp
+  let prevHp     ← decodeStatVal (ne "UnitImpactPreview.prevHp") vPrevHp
+  let unitId     ← decodeUnitId (ne "UnitImpactPreview.unitId") vUnitId
+  let tileWeight ← decodeWeightVal (ne "UnitImpactPreview.tileWeight") vTileWeight
+  .ok
+    { unitId     := unitId
+      pos        := pos
+      kind       := kind
+      amount     := amount
+      turns      := turns
+      prevHp     := prevHp
+      nextHp     := nextHp
+      tileWeight := tileWeight }
+
+/-- Encode `ActionPreviewView` as a canonical CBOR map sorted by `Cbor.keyLt`. -/
+def encodeActionPreviewView (p : ActionPreviewView) : CborVal :=
+  .map
+    [ (key "seq",           encodeActionCount p.seq)
+    , (key "actor",         encodeUnitId p.actor)
+    , (key "action",        encodePlyAction p.action)
+    , (key "impacts",       encodeList encodeUnitImpactPreview p.impacts)
+    , (key "matchId",       encodeFieldId p.matchId)
+    , (key "affectedHexes", encodeList encodeHexDto p.affectedHexes) ]
+
+/-- Decode `ActionPreviewView` from a canonical CBOR map sorted by `Cbor.keyLt`. -/
+def decodeActionPreviewView (v : CborVal) : Except WireCodecError ActionPreviewView := do
+  let entries ← asMapEntries (ne "ActionPreviewView") v
+  let (vSeq, r1)           ← popField (ne "ActionPreviewView") "seq" entries
+  let (vActor, r2)         ← popField (ne "ActionPreviewView") "actor" r1
+  let (vAction, r3)        ← popField (ne "ActionPreviewView") "action" r2
+  let (vImpacts, r4)       ← popField (ne "ActionPreviewView") "impacts" r3
+  let (vMatchId, r5)       ← popField (ne "ActionPreviewView") "matchId" r4
+  let (vAffectedHexes, r6) ← popField (ne "ActionPreviewView") "affectedHexes" r5
+  expectEnd (ne "ActionPreviewView") r6
+  let seq           ← decodeActionCount (ne "ActionPreviewView.seq") vSeq
+  let actor         ← decodeUnitId (ne "ActionPreviewView.actor") vActor
+  let action        ← decodePlyAction vAction
+  let impacts       ← decodeList (ne "ActionPreviewView.impacts") decodeUnitImpactPreview vImpacts
+  let matchId       ← decodeFieldId (ne "ActionPreviewView.matchId") vMatchId
+  let affectedHexes ← decodeList (ne "ActionPreviewView.affectedHexes") decodeHexDto vAffectedHexes
+  .ok
+    { matchId       := matchId
+      seq           := seq
+      actor         := actor
+      action        := action
+      affectedHexes := affectedHexes
+      impacts       := impacts }
+
 /-! ### `ServerEnvelope` -/
 
 /-- Encode `ServerEnvelope` as a canonical tagged CBOR map sorted by `Cbor.keyLt`. -/
@@ -984,6 +1105,8 @@ def encodeServerEnvelope : ServerEnvelope → CborVal
     .map [ (key "tag", textVal "handshakeOk"), (key "schemaHash", encodeSchemaHash schemaHash) ]
   | .snapshot view =>
     .map [ (key "tag", textVal "snapshot"), (key "view", encodeBattleSnapshotView view) ]
+  | .actionPreview view =>
+    .map [ (key "tag", textVal "actionPreview"), (key "view", encodeActionPreviewView view) ]
   | .refusal err =>
     .map [ (key "err", encodeWireRefusal err), (key "tag", textVal "refusal") ]
 
@@ -1015,6 +1138,10 @@ def decodeServerEnvelope (v : CborVal) : Except WireCodecError ServerEnvelope :=
           let vView ← expectField (ne "ServerEnvelope.snapshot") "view" e1
           let view ← decodeBattleSnapshotView vView
           .ok (.snapshot view)
+        | "actionPreview" =>
+          let vView ← expectField (ne "ServerEnvelope.actionPreview") "view" e1
+          let view ← decodeActionPreviewView vView
+          .ok (.actionPreview view)
         | _ => .error (.unknownTag tag)
       | _ => .error (.unexpectedShape (ne "ServerEnvelope"))
   | [] | [_] | _ :: _ :: _ :: _ =>
@@ -1068,6 +1195,7 @@ def plyActionWithinCborBounds : PlyAction → Bool
 /-- Check that every unbounded list field in a `BattleCommand` fits in an RFC 8949 64-bit header. -/
 def battleCommandWithinCborBounds : BattleCommand → Bool
   | .submitAction _ _ action => plyActionWithinCborBounds action
+  | .previewAction _ _ action => plyActionWithinCborBounds action
   | .tickTimeout _ _ | .syncSince _ _ | .handshake _ => true
 
 /-- Check that every unbounded text field in a `PlyPhaseDto` fits in an RFC 8949 64-bit header. -/
@@ -1090,11 +1218,18 @@ def battleSnapshotWithinCborBounds (s : BattleSnapshotView) : Bool :=
     && decide (s.legalMoves.length < maxCborUint64)
     && decide (s.legalTargets.length < maxCborUint64)
 
+/-- Check that every unbounded list field in an `ActionPreviewView` fits in RFC 8949 headers. -/
+def actionPreviewWithinCborBounds (p : ActionPreviewView) : Bool :=
+  plyActionWithinCborBounds p.action
+    && decide (p.impacts.length < maxCborUint64)
+    && decide (p.affectedHexes.length < maxCborUint64)
+
 /-- Check that every unbounded list and text field in a `ServerEnvelope` fits in RFC 8949 headers. -/
 def serverEnvelopeWithinCborBounds : ServerEnvelope → Bool
-  | .handshakeOk _ => true
-  | .snapshot view => battleSnapshotWithinCborBounds view
-  | .refusal err   => wireRefusalWithinCborBounds err
+  | .handshakeOk _      => true
+  | .snapshot view      => battleSnapshotWithinCborBounds view
+  | .actionPreview view => actionPreviewWithinCborBounds view
+  | .refusal err        => wireRefusalWithinCborBounds err
 
 /-! ## 6. Co-located Kernel Proofs (`INV-WIRE-CODEC-01`, `INV-WIRE-CODEC-02`) -/
 
@@ -1249,12 +1384,46 @@ private theorem encodeBattleSnapshotView_isCanonical (s : BattleSnapshotView)
     key, NonEmptyText.ofLiteral, Bool.and_true]
   rfl
 
+private theorem encodeImpactKind_isCanonical (k : ImpactKind) :
+    (encodeImpactKind k).isCanonical = true := by
+  cases k <;> decide
+
+private theorem encodeUnitImpactPreview_isCanonical (u : UnitImpactPreview) :
+    (encodeUnitImpactPreview u).isCanonical = true := by
+  simp only [encodeUnitImpactPreview, CborVal.isCanonical, entriesCanonical, checkMapOrder,
+    List.length_cons, List.length_nil, encodeHexDto_isCanonical, encodeImpactKind_isCanonical,
+    encodeDotRemaining, encodeStatVal, encodeUnitId, encodeWeightVal,
+    key, NonEmptyText.ofLiteral, Bool.and_true]
+  rfl
+
+private theorem encodeActionPreviewView_isCanonical (p : ActionPreviewView)
+    (hb : actionPreviewWithinCborBounds p = true) :
+    (encodeActionPreviewView p).isCanonical = true := by
+  simp only [actionPreviewWithinCborBounds, Bool.and_eq_true] at hb
+  rcases hb with ⟨⟨hact, himp⟩, hhex⟩
+  have hImpCan : itemsCanonical (p.impacts.map encodeUnitImpactPreview) = true :=
+    itemsCanonical_map encodeUnitImpactPreview p.impacts (fun u _ => encodeUnitImpactPreview_isCanonical u)
+  have hHexCan : itemsCanonical (p.affectedHexes.map encodeHexDto) = true :=
+    itemsCanonical_map encodeHexDto p.affectedHexes (fun h _ => encodeHexDto_isCanonical h)
+  simp only [encodeActionPreviewView, CborVal.isCanonical, entriesCanonical, checkMapOrder,
+    List.length_cons, List.length_nil, encodeActionCount, encodeUnitId,
+    encodePlyAction_isCanonical p.action hact, encodeList, List.length_map,
+    himp, hhex, hImpCan, hHexCan, encodeFieldId,
+    key, NonEmptyText.ofLiteral, Bool.and_true]
+  rfl
+
 /-- Enforces: INV-WIRE-CODEC-01 -/
 theorem encodeBattleCommand_isCanonical (cmd : BattleCommand)
     (hb : battleCommandWithinCborBounds cmd = true) :
     (encodeBattleCommand cmd).isCanonical = true := by
   cases cmd with
   | submitAction matchId actor action =>
+    have ha : plyActionWithinCborBounds action = true := hb
+    simp only [encodeBattleCommand, CborVal.isCanonical, entriesCanonical, checkMapOrder,
+      List.length_cons, List.length_nil, encodeUnitId, encodePlyAction_isCanonical action ha,
+      encodeFieldId, textVal, key, NonEmptyText.ofLiteral, Bool.and_true]
+    rfl
+  | previewAction matchId actor action =>
     have ha : plyActionWithinCborBounds action = true := hb
     simp only [encodeBattleCommand, CborVal.isCanonical, entriesCanonical, checkMapOrder,
       List.length_cons, List.length_nil, encodeUnitId, encodePlyAction_isCanonical action ha,
@@ -1290,6 +1459,12 @@ theorem encodeServerEnvelope_isCanonical (env : ServerEnvelope)
     have hv : battleSnapshotWithinCborBounds view = true := hb
     simp only [encodeServerEnvelope, CborVal.isCanonical, entriesCanonical, checkMapOrder,
       List.length_cons, List.length_nil, encodeBattleSnapshotView_isCanonical view hv,
+      textVal, key, NonEmptyText.ofLiteral, Bool.and_true]
+    rfl
+  | actionPreview view =>
+    have hv : actionPreviewWithinCborBounds view = true := hb
+    simp only [encodeServerEnvelope, CborVal.isCanonical, entriesCanonical, checkMapOrder,
+      List.length_cons, List.length_nil, encodeActionPreviewView_isCanonical view hv,
       textVal, key, NonEmptyText.ofLiteral, Bool.and_true]
     rfl
   | refusal err =>
@@ -1420,11 +1595,36 @@ private theorem decodeBattleSnapshotView_encodeBattleSnapshotView (s : BattleSna
     decodeList_encodeList _ encodeUnitId (decodeUnitId _) (decodeUnitId_encodeUnitId _),
     decodeElement_encodeElement]
 
+private theorem decodeImpactKind_encodeImpactKind (k : ImpactKind) :
+    decodeImpactKind (encodeImpactKind k) = .ok k := by
+  cases k <;> simp [decodeImpactKind, encodeImpactKind, bind, Except.bind, ne, NonEmptyText.ofLiteral]
+
+private theorem decodeUnitImpactPreview_encodeUnitImpactPreview (u : UnitImpactPreview) :
+    decodeUnitImpactPreview (encodeUnitImpactPreview u) = .ok u := by
+  cases u
+  simp [decodeUnitImpactPreview, encodeUnitImpactPreview, asMapEntries, bind, Except.bind,
+    decodeHexDto_encodeHexDto, decodeImpactKind_encodeImpactKind,
+    decodeDotRemaining_encodeDotRemaining, decodeStatVal_encodeStatVal,
+    decodeUnitId_encodeUnitId, decodeWeightVal_encodeWeightVal]
+
+private theorem decodeActionPreviewView_encodeActionPreviewView (p : ActionPreviewView) :
+    decodeActionPreviewView (encodeActionPreviewView p) = .ok p := by
+  cases p
+  simp [decodeActionPreviewView, encodeActionPreviewView, asMapEntries, bind, Except.bind,
+    decodeActionCount_encodeActionCount, decodeUnitId_encodeUnitId, decodePlyAction_encodePlyAction,
+    decodeList_encodeList _ encodeUnitImpactPreview decodeUnitImpactPreview decodeUnitImpactPreview_encodeUnitImpactPreview,
+    decodeFieldId_encodeFieldId,
+    decodeList_encodeList _ encodeHexDto decodeHexDto decodeHexDto_encodeHexDto]
+
 /-- Enforces: INV-WIRE-CODEC-01 -/
 theorem decodeBattleCommand_encodeBattleCommand (cmd : BattleCommand) :
     decodeBattleCommand (encodeBattleCommand cmd) = .ok cmd := by
   cases cmd with
   | submitAction matchId actor action =>
+    simp [decodeBattleCommand, encodeBattleCommand, asMapEntries, bind, Except.bind,
+      NonEmptyText.ofLiteral, decodeUnitId_encodeUnitId, decodePlyAction_encodePlyAction,
+      decodeFieldId_encodeFieldId]
+  | previewAction matchId actor action =>
     simp [decodeBattleCommand, encodeBattleCommand, asMapEntries, bind, Except.bind,
       NonEmptyText.ofLiteral, decodeUnitId_encodeUnitId, decodePlyAction_encodePlyAction,
       decodeFieldId_encodeFieldId]
@@ -1489,6 +1689,10 @@ theorem decodeServerEnvelope_encodeServerEnvelope (env : ServerEnvelope) :
     simp only [decodeServerEnvelope, encodeServerEnvelope, asMapEntries, asEntryKey_key,
       expectField_key, asNonEmptyText_textVal, bind, Except.bind, ne, NonEmptyText.ofLiteral,
       decodeBattleSnapshotView_encodeBattleSnapshotView]
+  | actionPreview view =>
+    simp only [decodeServerEnvelope, encodeServerEnvelope, asMapEntries, asEntryKey_key,
+      expectField_key, asNonEmptyText_textVal, bind, Except.bind, ne, NonEmptyText.ofLiteral,
+      decodeActionPreviewView_encodeActionPreviewView]
   | refusal err =>
     simp only [decodeServerEnvelope, encodeServerEnvelope, asMapEntries, asEntryKey_key,
       expectField_key, asNonEmptyText_textVal, bind, Except.bind, ne, NonEmptyText.ofLiteral,

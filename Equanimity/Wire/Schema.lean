@@ -183,7 +183,30 @@ def btProtocol : WireProtocol :=
                       [ fld "matchId"  (primRef .u64)
                       , fld "sinceSeq" (primRef .u64) ]
                   , varDef "handshake"
-                      [ fld "schemaHash" (primRef .schemaHash) ] ] }
+                      [ fld "schemaHash" (primRef .schemaHash) ]
+                  , varDef "previewAction"
+                      [ fld "matchId" (primRef .u64)
+                      , fld "actor"   (primRef .u64)
+                      , fld "action"  (namedRef "PlyAction") ] ] }
+          , sumDef "ImpactKind"
+              { head := unitVariant "damage"
+                tail := [unitVariant "heal"] }
+          , recordDef "UnitImpactPreview"
+              [ fld "unitId"     (primRef .u64)
+              , fld "pos"        (namedRef "HexDto")
+              , fld "kind"       (namedRef "ImpactKind")
+              , fld "amount"     (primRef .u32)
+              , fld "turns"      (primRef .u8)
+              , fld "prevHp"     (primRef .u32)
+              , fld "nextHp"     (primRef .u32)
+              , fld "tileWeight" (primRef .u16) ]
+          , recordDef "ActionPreviewView"
+              [ fld "matchId"       (primRef .u64)
+              , fld "seq"           (primRef .u64)
+              , fld "actor"         (primRef .u64)
+              , fld "action"        (namedRef "PlyAction")
+              , fld "affectedHexes" (listRef (namedRef "HexDto"))
+              , fld "impacts"       (listRef (namedRef "UnitImpactPreview")) ]
           , sumDef "BattleOutcomeDto"
               { head := unitVariant "inProgress"
                 tail :=
@@ -227,6 +250,7 @@ def btProtocol : WireProtocol :=
               { head := varDef "handshakeOk" [fld "schemaHash" (primRef .schemaHash)]
                 tail :=
                   [ varDef "snapshot" [fld "view" (namedRef "BattleSnapshotView")]
+                  , varDef "actionPreview" [fld "view" (namedRef "ActionPreviewView")]
                   , varDef "refusal"  [fld "err"  (namedRef "WireRefusal")] ] }
           ] }
     ffiFns :=
@@ -311,6 +335,35 @@ inductive BattleCommand where
   | tickTimeout (matchId : FieldId) (nowMs : Timestamp)
   | syncSince (matchId : FieldId) (sinceSeq : ActionCount)
   | handshake (schemaHash : SchemaHash)
+  | previewAction (matchId : FieldId) (actor : UnitId) (action : PlyAction)
+  deriving Repr, BEq, DecidableEq
+
+/-- Concept: Every ImpactKind is a closed combat impact polarity on the wire. -/
+inductive ImpactKind where
+  | damage
+  | heal
+  deriving Repr, BEq, DecidableEq
+
+/-- Concept: Every UnitImpactPreview is the exact engine-computed combat impact on one affected unit. -/
+structure UnitImpactPreview where
+  unitId     : UnitId
+  pos        : HexDto
+  kind       : ImpactKind
+  amount     : StatVal
+  turns      : DotRemaining
+  prevHp     : StatVal
+  nextHp     : StatVal
+  tileWeight : WeightVal
+  deriving Repr, BEq, DecidableEq
+
+/-- Concept: Every ActionPreviewView is a read-only engine projection of affected hexes and per-unit impacts for an action. -/
+structure ActionPreviewView where
+  matchId       : FieldId
+  seq           : ActionCount
+  actor         : UnitId
+  action        : PlyAction
+  affectedHexes : List HexDto
+  impacts       : List UnitImpactPreview
   deriving Repr, BEq, DecidableEq
 
 /-- Concept: Every BattleOutcomeDto is a closed match termination status on the wire. -/
@@ -363,6 +416,7 @@ inductive WireRefusal where
 inductive ServerEnvelope where
   | handshakeOk (schemaHash : SchemaHash)
   | snapshot (view : BattleSnapshotView)
+  | actionPreview (view : ActionPreviewView)
   | refusal (err : WireRefusal)
   deriving Repr, BEq, DecidableEq
 

@@ -1,5 +1,11 @@
 import type { NetStoreState } from "./contracts";
-import type { BattleSnapshotView, HexDto, PlyAction } from "./generated/equanimity_wire";
+import type {
+  ActionPreviewView,
+  BattleSnapshotView,
+  BattleUnitView,
+  HexDto,
+  PlyAction,
+} from "./generated/equanimity_wire";
 import { directionToHex, hexDistance, hexKey, sextantLineHexes, stoneWeight } from "./hex/geometry";
 import { WebGLHexSurface } from "./hex/renderer";
 import { WebGLJuiceDispatcher } from "./juice/effects";
@@ -63,10 +69,95 @@ function boot(): void {
 
   let selectedUnitId: number | null = null;
   let hoveredHex: HexDto | null = null;
+  let hoveredQuickTargetId: number | null = null;
   let presentedState: NetStoreState = net.getState();
   let lastSnapshot: BattleSnapshotView | null = null;
   let pendingAction: PlyAction | null = null;
   let lastLocalSubmitted: PendingLocalActionMeta | null = null;
+
+  // Authoritative Lean preview cache keyed by `${seq}|${actorId}|${actionKey}`
+  const previewCache = new Map<string, ActionPreviewView>();
+  const inflightPreviews = new Set<string>();
+  let prefetchedSeq: number | null = null;
+
+  const actionKey = (a: PlyAction): string => {
+    switch (a.tag) {
+      case "targetSingle":
+        return `ts:${hexKey(a.target)}`;
+      case "targetBow":
+        return `tb:${a.dir}:${a.targets.map(hexKey).join(",")}`;
+      case "move":
+        return `mv:${hexKey(a.dest)}`;
+      case "mount":
+        return `mt:${hexKey(a.nescientHex)}`;
+      default:
+        return a.tag;
+    }
+  };
+
+  const buildTargetAction = (actor: BattleUnitView, targetHex: HexDto): PlyAction => {
+    if (actor.weapon === "bow") {
+      const dir = directionToHex(actor.pos, targetHex) ?? "north";
+      return { tag: "targetBow", dir, targets: [targetHex] };
+    }
+    return { tag: "targetSingle", target: targetHex };
+  };
+
+  const previewCacheKey = (seq: number, actorId: number, action: PlyAction): string =>
+    `${seq}|${actorId}|${actionKey(action)}`;
+
+  const requestAuthoritativePreview = (
+    snap: BattleSnapshotView,
+    actor: BattleUnitView,
+    action: PlyAction,
+  ): ActionPreviewView | null => {
+    const key = previewCacheKey(snap.seq, actor.id, action);
+    const cached = previewCache.get(key);
+    if (cached !== undefined) return cached;
+    if (!inflightPreviews.has(key)) {
+      inflightPreviews.add(key);
+      net.sendCommand({
+        tag: "previewAction",
+        matchId,
+        actor: actor.id,
+        action,
+      });
+    }
+    return null;
+  };
+
+  const prefetchLegalTargetPreviews = (snap: BattleSnapshotView): void => {
+    if (prefetchedSeq === snap.seq) return;
+    if (snap.outcome !== "inProgress" || presentationQueue.length > 0) return;
+    const activeId = getActiveUnitId(snap);
+    const actor = activeId !== null ? snap.units.find((u) => u.id === activeId) : undefined;
+    if (actor === undefined || actor.owner !== localPlayerId) return;
+    prefetchedSeq = snap.seq;
+    for (const h of snap.legalTargets) {
+      requestAuthoritativePreview(snap, actor, buildTargetAction(actor, h));
+    }
+  };
+
+  const syncQuickTargetPreviewsToHud = (snap: BattleSnapshotView | null): void => {
+    const map = new Map<number, ActionPreviewView>();
+    if (snap !== null) {
+      const activeId = getActiveUnitId(snap);
+      const actor = activeId !== null ? snap.units.find((u) => u.id === activeId) : undefined;
+      if (actor !== undefined && actor.owner === localPlayerId) {
+        for (const h of snap.legalTargets) {
+          const tgt = snap.units.find(
+            (u) => u.pos.x === h.x && u.pos.y === h.y && u.pos.z === h.z,
+          );
+          if (tgt === undefined) continue;
+          const pv = previewCache.get(previewCacheKey(snap.seq, actor.id, buildTargetAction(actor, h)));
+          if (pv !== undefined) {
+            map.set(tgt.id, pv);
+          }
+        }
+      }
+    }
+    hud.setQuickTargetPreviews(map);
+  };
 
   // Paced presentation queue so rapid bot turns play sequentially (~440ms per beat!)
   const presentationQueue: QueuedPresentation[] = [];
@@ -94,32 +185,48 @@ function boot(): void {
     return out;
   };
 
-  const computeImpactPreviewHexes = (snap: BattleSnapshotView): readonly HexDto[] => {
+  const resolveActiveTargetPreview = (
+    snap: BattleSnapshotView,
+  ): { readonly aimHex: HexDto | null; readonly preview: ActionPreviewView | null } => {
     const activeId = getActiveUnitId(snap);
     const actor = activeId !== null ? snap.units.find((u) => u.id === activeId) : undefined;
-    if (actor === undefined || actor.owner !== localPlayerId) return [];
-
-    // 1) Explicit previewed attack action
-    if (pendingAction !== null && pendingAction.tag === "targetSingle") {
-      return actor.weapon === "wand"
-        ? sextantLineHexes(actor.pos, pendingAction.target)
-        : [pendingAction.target];
-    }
-    if (pendingAction !== null && pendingAction.tag === "targetBow") {
-      return pendingAction.targets;
+    if (actor === undefined || actor.owner !== localPlayerId) {
+      return { aimHex: null, preview: null };
     }
 
-    // 2) Live hover over any legal target hex -> instant blast-zone preview before clicking!
-    if (hoveredHex !== null) {
-      const hk = hexKey(hoveredHex);
-      const isLegal = snap.legalTargets.some((h) => hexKey(h) === hk);
-      if (isLegal) {
-        return actor.weapon === "wand"
-          ? sextantLineHexes(actor.pos, hoveredHex)
-          : [hoveredHex];
+    // 1) Highest priority: hovering an attack option on the bottom action bar ALWAYS overrides board hover & locked preview!
+    if (hoveredQuickTargetId !== null) {
+      const tgt = snap.units.find((u) => u.id === hoveredQuickTargetId);
+      if (tgt !== undefined && snap.legalTargets.some((h) => hexKey(h) === hexKey(tgt.pos))) {
+        const action = buildTargetAction(actor, tgt.pos);
+        return { aimHex: tgt.pos, preview: requestAuthoritativePreview(snap, actor, action) };
       }
     }
-    return [];
+
+    // 2) Next priority: hovering a legal target hex directly on the 3D board!
+    if (hoveredHex !== null) {
+      const hk = hexKey(hoveredHex);
+      if (snap.legalTargets.some((h) => hexKey(h) === hk)) {
+        const action = buildTargetAction(actor, hoveredHex);
+        return { aimHex: hoveredHex, preview: requestAuthoritativePreview(snap, actor, action) };
+      }
+    }
+
+    // 3) Fallback: locked-in pending attack preview (1st click before confirm)
+    if (pendingAction !== null && pendingAction.tag === "targetSingle") {
+      return {
+        aimHex: pendingAction.target,
+        preview: requestAuthoritativePreview(snap, actor, pendingAction),
+      };
+    }
+    if (pendingAction !== null && pendingAction.tag === "targetBow") {
+      return {
+        aimHex: pendingAction.targets[0] ?? null,
+        preview: requestAuthoritativePreview(snap, actor, pendingAction),
+      };
+    }
+
+    return { aimHex: null, preview: null };
   };
 
   const refreshHighlights = (): void => {
@@ -129,11 +236,12 @@ function boot(): void {
       hexSurface.setHighlightedHexes([], "attack");
       hexSurface.setHighlightedHexes(snap !== null ? computeWeaponRangeHexes(snap) : [], "sextant");
       hexSurface.setImpactPreviewHexes([]);
+      hexSurface.setAimTargetHex(null);
+      hud.setActionPreview(null);
       hud.setLocalTurn(false);
       return;
     }
     hexSurface.setHighlightedHexes(computeWeaponRangeHexes(snap), "sextant");
-    hexSurface.setImpactPreviewHexes(computeImpactPreviewHexes(snap));
 
     const activeId = getActiveUnitId(snap);
     const activeUnit = activeId === null ? undefined : snap.units.find((u) => u.id === activeId);
@@ -143,14 +251,22 @@ function boot(): void {
       hexSurface.setHighlightedHexes([], "move");
       hexSurface.setHighlightedHexes([], "attack");
       hexSurface.setImpactPreviewHexes([]);
+      hexSurface.setAimTargetHex(null);
+      hud.setActionPreview(null);
       return;
     }
     hexSurface.setHighlightedHexes(snap.legalMoves, "move");
     hexSurface.setHighlightedHexes(snap.legalTargets, "attack");
+
+    prefetchLegalTargetPreviews(snap);
+    const { aimHex, preview } = resolveActiveTargetPreview(snap);
+    hexSurface.setAimTargetHex(aimHex);
+    hexSurface.setImpactPreviewHexes(preview !== null ? preview.affectedHexes : []);
+    hud.setActionPreview(preview);
   };
 
   const refreshHud = (): void => {
-    hud.update(presentedState, selectedUnitId, pendingAction);
+    hud.update(presentedState, hoveredQuickTargetId ?? selectedUnitId, pendingAction);
   };
 
   const spawnPopupAtHex = (
@@ -325,13 +441,17 @@ function boot(): void {
         hud.pushCombatLog(`Match #${state.snapshot.matchId} live (SEQ ${state.snapshot.seq})`, "info");
       }
       hexSurface.renderSnapshot(state.snapshot);
-      if (
-        (prev === null || state.snapshot.seq !== prev.seq) &&
-        state.snapshot.actionQueue.length > 0
-      ) {
-        selectedUnitId = getActiveUnitId(state.snapshot);
+      if (prev === null || state.snapshot.seq !== prev.seq) {
+        previewCache.clear();
+        inflightPreviews.clear();
+        prefetchedSeq = null;
+        hoveredQuickTargetId = null;
+        if (state.snapshot.actionQueue.length > 0) {
+          selectedUnitId = getActiveUnitId(state.snapshot);
+        }
       }
       lastSnapshot = state.snapshot;
+      syncQuickTargetPreviewsToHud(state.snapshot);
       refreshHighlights();
     }
     refreshHud();
@@ -368,8 +488,21 @@ function boot(): void {
       action,
     });
     pendingAction = null;
+    hoveredQuickTargetId = null;
+    hexSurface.setAimTargetHex(null);
+    hud.setActionPreview(null);
     refreshHud();
   };
+
+  net.onActionPreview((preview) => {
+    const key = previewCacheKey(preview.seq, preview.actor, preview.action);
+    inflightPreviews.delete(key);
+    const snap = presentedState.snapshot;
+    if (snap === null || preview.seq !== snap.seq) return;
+    previewCache.set(key, preview);
+    syncQuickTargetPreviewsToHud(snap);
+    refreshHighlights();
+  });
 
   net.subscribe((state) => {
     // Immediate presentation for non-snapshot status changes or initial load
@@ -427,6 +560,15 @@ function boot(): void {
     const url = new URL(window.location.href);
     url.searchParams.set("matchId", String(nextId));
     window.location.href = url.toString();
+  });
+
+  hud.onHoverQuickTarget((targetUnitId) => {
+    hoveredQuickTargetId = targetUnitId;
+    if (targetUnitId !== null) {
+      hoveredHex = null;
+    }
+    refreshHighlights();
+    refreshHud();
   });
 
   hud.onQuickTarget((targetUnitId) => {

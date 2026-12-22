@@ -242,6 +242,7 @@ where
                 }
                 Err(err) => ServerEnvelope::Refusal { err },
             },
+            BattleCommand::PreviewAction { match_id, .. } => self.preview_readonly(match_id, &cmd),
             BattleCommand::SubmitAction { match_id, .. }
             | BattleCommand::TickTimeout { match_id, .. } => self.step_and_commit(match_id, &cmd),
         }
@@ -285,7 +286,7 @@ where
             match env {
                 ServerEnvelope::Snapshot { view } => last_view = Some(view),
                 ServerEnvelope::Refusal { err } => return Err(err),
-                ServerEnvelope::HandshakeOk { .. } => {}
+                ServerEnvelope::HandshakeOk { .. } | ServerEnvelope::ActionPreview { .. } => {}
             }
         }
         if let Some(view) = last_view {
@@ -293,6 +294,24 @@ where
         }
         self.hydrated_matches.insert(match_id);
         Ok(())
+    }
+
+    fn preview_readonly(&mut self, match_id: u64, cmd: &BattleCommand) -> ServerEnvelope {
+        if let Err(err) = self.hydrate_kernel_for_match(match_id) {
+            return ServerEnvelope::Refusal { err };
+        }
+        let cmd_cbor = match encode_cbor(cmd) {
+            Ok(bytes) => bytes,
+            Err(err) => return ServerEnvelope::Refusal { err },
+        };
+        let resp_cbor = match self.kernel.step_battle_cbor(&cmd_cbor) {
+            Ok(bytes) => bytes,
+            Err(err) => return ServerEnvelope::Refusal { err },
+        };
+        match decode_cbor::<ServerEnvelope>(&resp_cbor) {
+            Ok(env) => env,
+            Err(err) => ServerEnvelope::Refusal { err },
+        }
     }
 
     fn step_and_commit(&mut self, match_id: u64, cmd: &BattleCommand) -> ServerEnvelope {
@@ -444,9 +463,11 @@ where
                 Ok(view)
             }
             ServerEnvelope::Refusal { err } => Err(err),
-            ServerEnvelope::HandshakeOk { .. } => Err(WireRefusal::InvalidCommand {
-                reason: "unexpected handshakeOk response from replay_battle_cbor".to_string(),
-            }),
+            ServerEnvelope::HandshakeOk { .. } | ServerEnvelope::ActionPreview { .. } => {
+                Err(WireRefusal::InvalidCommand {
+                    reason: "unexpected non-snapshot response from replay_battle_cbor".to_string(),
+                })
+            }
         }
     }
 }
@@ -670,6 +691,31 @@ mod tests {
 
         fn step_battle_cbor(&self, command_cbor: &[u8]) -> Result<Vec<u8>, WireRefusal> {
             let cmd: BattleCommand = decode_cbor(command_cbor)?;
+            if let BattleCommand::PreviewAction {
+                match_id,
+                actor,
+                action,
+            } = cmd
+            {
+                let seq = self
+                    .next_step_seq
+                    .lock()
+                    .expect("lock poisoned")
+                    .get(&match_id)
+                    .copied()
+                    .unwrap_or(0);
+                let env = ServerEnvelope::ActionPreview {
+                    view: crate::generated::equanimity_wire::ActionPreviewView {
+                        match_id,
+                        seq,
+                        actor,
+                        action,
+                        affected_hexes: Vec::new(),
+                        impacts: Vec::new(),
+                    },
+                };
+                return encode_cbor(&env);
+            }
             let match_id = match cmd {
                 BattleCommand::SubmitAction { match_id, .. }
                 | BattleCommand::TickTimeout { match_id, .. } => match_id,
@@ -970,5 +1016,26 @@ mod tests {
                 view: sample_snapshot(55, 3),
             }
         );
+    }
+
+    #[tokio::test]
+    async fn preview_action_never_persists_or_broadcasts() {
+        let store = MockStore::default();
+        let kernel = MockKernel::new(true);
+        let handle = SingleThreadBattleActor::spawn_default(store.clone(), kernel)
+            .map_err(|e| e.0)
+            .expect("actor spawns");
+        let mut rx = handle.subscribe();
+
+        let env = handle
+            .submit_command(BattleCommand::PreviewAction {
+                match_id: 77,
+                actor: 1,
+                action: PlyAction::Pass,
+            })
+            .await;
+        assert!(matches!(env, ServerEnvelope::ActionPreview { .. }));
+        assert!(store.state.lock().expect("lock").events.is_empty());
+        assert!(rx.try_recv().is_err());
     }
 }

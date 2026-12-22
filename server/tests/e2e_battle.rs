@@ -9,8 +9,8 @@ use equanimity_server::agents::{AgentMode, AgentStatus, AgentSupervisor, HostedA
 use equanimity_server::auth::{AuthKind, AuthRegistry, RateLimiter};
 use equanimity_server::ffi::LeanFfiBridge;
 use equanimity_server::generated::equanimity_wire::{
-    BattleCommand, BattleOutcomeDto, BattleSnapshotView, PlyAction, ServerEnvelope, WireRefusal,
-    PROTOCOL_VERSION, SCHEMA_HASH,
+    BattleCommand, BattleOutcomeDto, BattleSnapshotView, HexDto, PlyAction, ServerEnvelope,
+    WireRefusal, PROTOCOL_VERSION, SCHEMA_HASH,
 };
 use equanimity_server::http::{build_router, AppState};
 use equanimity_server::scheduler::PlyScheduler;
@@ -346,4 +346,100 @@ async fn e2e_hosted_agent_and_scheduler_integration() {
         after_agent.seq > after_tick.seq,
         "hosted agent step must advance battle seq via LeanFfiBridge"
     );
+}
+
+#[tokio::test]
+async fn e2e_preview_matches_actual_wand_aoe_execution_without_mutation() {
+    let temp = TempDbDir::new("preview-wand-aoe");
+    let actor = spawn_real_actor(&temp.db_path());
+
+    // Sync initial match 103 (unit #1 Earth Sword active), pass twice so unit #2 Fire Wand acts.
+    let init = expect_snapshot(
+        actor
+            .submit_command(BattleCommand::SyncSince {
+                match_id: 103,
+                since_seq: 0,
+            })
+            .await,
+        "initial sync",
+    );
+    let first_actor = init.action_queue[0];
+    for _ in 0..2 {
+        expect_snapshot(
+            actor
+                .submit_command(BattleCommand::SubmitAction {
+                    match_id: 103,
+                    actor: first_actor,
+                    action: PlyAction::Pass,
+                })
+                .await,
+            "pass to reach Fire Wand turn",
+        );
+    }
+
+    let before = actor
+        .latest_snapshot(103)
+        .await
+        .expect("snapshot before preview");
+    let wand_id = before.action_queue[0];
+    assert!(!before.legal_targets.is_empty(), "Wand should have legal targets in range");
+    let target_hex: HexDto = before.legal_targets[0].clone();
+
+    // Read-only preview via real Lean FFI
+    let preview_env = actor
+        .submit_command(BattleCommand::PreviewAction {
+            match_id: 103,
+            actor: wand_id,
+            action: PlyAction::TargetSingle {
+                target: target_hex.clone(),
+            },
+        })
+        .await;
+    let preview = match preview_env {
+        ServerEnvelope::ActionPreview { view } => view,
+        other => panic!("expected ActionPreview, got {other:?}"),
+    };
+    assert_eq!(preview.match_id, 103);
+    assert_eq!(preview.seq, before.seq);
+    assert!(
+        preview.affected_hexes.len() >= 2,
+        "Wand sextantLine must cover multiple hexes"
+    );
+    assert!(
+        !preview.impacts.is_empty(),
+        "Wand preview must report impacted units"
+    );
+
+    // Verify preview did NOT mutate seq or state
+    let still_before = actor
+        .latest_snapshot(103)
+        .await
+        .expect("snapshot unchanged after preview");
+    assert_eq!(still_before.seq, before.seq);
+    assert_eq!(still_before.units, before.units);
+
+    // Now execute the exact same action and verify 1-to-1 HP agreement for EVERY affected unit
+    let after = expect_snapshot(
+        actor
+            .submit_command(BattleCommand::SubmitAction {
+                match_id: 103,
+                actor: wand_id,
+                action: PlyAction::TargetSingle { target: target_hex },
+            })
+            .await,
+        "execute Wand attack",
+    );
+    for imp in &preview.impacts {
+        let actual_hp = after
+            .units
+            .iter()
+            .find(|u| u.id == imp.unit_id)
+            .map(|u| u.hp)
+            .unwrap_or(0);
+        assert_eq!(
+            actual_hp, imp.next_hp,
+            "preview nextHp ({}) must match actual post-hit HP ({}) for unit #{}",
+            imp.next_hp, actual_hp, imp.unit_id
+        );
+    }
 }

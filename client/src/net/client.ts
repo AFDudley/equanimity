@@ -1,5 +1,6 @@
 import type { BattleNetClient, NetStoreState } from "../contracts";
 import {
+  type ActionPreviewView,
   type BattleCommand,
   decodeServerEnvelope,
   SCHEMA_HASH,
@@ -45,6 +46,7 @@ export class EquanimityNetClient implements BattleNetClient {
   private reconnectAttempt = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly pendingCommands: BattleCommand[] = [];
+  private readonly actionPreviewListeners = new Set<(preview: ActionPreviewView) => void>();
 
   constructor(options: EquanimityNetClientOptions = {}) {
     this.authToken = options.authToken;
@@ -133,6 +135,13 @@ export class EquanimityNetClient implements BattleNetClient {
     return this.store.subscribe(listener);
   }
 
+  onActionPreview(listener: (preview: ActionPreviewView) => void): () => void {
+    this.actionPreviewListeners.add(listener);
+    return () => {
+      this.actionPreviewListeners.delete(listener);
+    };
+  }
+
   private openSocket(): void {
     if (this.url === null || this.explicitDisconnect) {
       return;
@@ -209,6 +218,13 @@ export class EquanimityNetClient implements BattleNetClient {
     const decoded = decodeServerEnvelope(parsed);
     if (!decoded.ok) {
       this.onDecodeError?.(decoded.error);
+      return;
+    }
+
+    if (decoded.value.tag === "actionPreview") {
+      for (const listener of this.actionPreviewListeners) {
+        listener(decoded.value.view);
+      }
       return;
     }
 

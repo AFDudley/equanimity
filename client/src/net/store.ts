@@ -78,6 +78,10 @@ export function applyServerEnvelope(
       };
     }
 
+    case "actionPreview": {
+      return state;
+    }
+
     case "refusal": {
       if (env.err.tag === "schemaMismatch") {
         return {

@@ -32,14 +32,6 @@ pub async fn handle_ws<A: BattleActorHandle>(
             incoming = socket.recv() => {
                 match incoming {
                     Some(Ok(Message::Text(text))) => {
-                        if state.rate_limiter.check(auth_ctx.player_id).is_err() {
-                            let refusal = invalid_command_envelope("rate limit exceeded");
-                            if !send_envelope(&mut socket, &refusal).await {
-                                break;
-                            }
-                            continue;
-                        }
-
                         let cmd: BattleCommand = match serde_json::from_str(text.as_str()) {
                             Ok(cmd) => cmd,
                             Err(err) => {
@@ -51,6 +43,16 @@ pub async fn handle_ws<A: BattleActorHandle>(
                             }
                         };
 
+                        // Read-only previews skip command rate-limiting so hovering across targets stays instant.
+                        let is_preview = matches!(cmd, BattleCommand::PreviewAction { .. });
+                        if !is_preview && state.rate_limiter.check(auth_ctx.player_id).is_err() {
+                            let refusal = invalid_command_envelope("rate limit exceeded");
+                            if !send_envelope(&mut socket, &refusal).await {
+                                break;
+                            }
+                            continue;
+                        }
+
                         match cmd {
                             BattleCommand::Handshake { .. } => {
                                 let refusal = invalid_command_envelope("handshake already completed");
@@ -59,6 +61,7 @@ pub async fn handle_ws<A: BattleActorHandle>(
                                 }
                             }
                             BattleCommand::SubmitAction { .. }
+                            | BattleCommand::PreviewAction { .. }
                             | BattleCommand::SyncSince { .. }
                             | BattleCommand::TickTimeout { .. } => {
                                 if let Err(reason) =

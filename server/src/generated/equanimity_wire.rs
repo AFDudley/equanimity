@@ -2,7 +2,7 @@
 use serde::{Deserialize, Serialize};
 
 pub const PROTOCOL_VERSION: &str = "1.0.0";
-pub const SCHEMA_HASH: &str = "64fb4661a8835ce22568e8d255fcba60ae515991a1711c440970fae9dd83d599";
+pub const SCHEMA_HASH: &str = "9ed98e878e3afacec3c210d79171dd009cb2a976a963c615112355f900e78cb5";
 
 pub fn verify_schema_hash(actual: &str) -> bool {
     actual == SCHEMA_HASH
@@ -182,6 +182,59 @@ pub enum BattleCommand {
         #[serde(rename = "schemaHash")]
         schema_hash: String,
     },
+    #[serde(rename = "previewAction")]
+    PreviewAction {
+        #[serde(rename = "matchId")]
+        match_id: u64,
+        #[serde(rename = "actor")]
+        actor: u64,
+        #[serde(rename = "action")]
+        action: PlyAction,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ImpactKind {
+    #[serde(rename = "damage")]
+    Damage,
+    #[serde(rename = "heal")]
+    Heal,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnitImpactPreview {
+    #[serde(rename = "unitId")]
+    pub unit_id: u64,
+    #[serde(rename = "pos")]
+    pub pos: HexDto,
+    #[serde(rename = "kind")]
+    pub kind: ImpactKind,
+    #[serde(rename = "amount")]
+    pub amount: u32,
+    #[serde(rename = "turns")]
+    pub turns: u8,
+    #[serde(rename = "prevHp")]
+    pub prev_hp: u32,
+    #[serde(rename = "nextHp")]
+    pub next_hp: u32,
+    #[serde(rename = "tileWeight")]
+    pub tile_weight: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActionPreviewView {
+    #[serde(rename = "matchId")]
+    pub match_id: u64,
+    #[serde(rename = "seq")]
+    pub seq: u64,
+    #[serde(rename = "actor")]
+    pub actor: u64,
+    #[serde(rename = "action")]
+    pub action: PlyAction,
+    #[serde(rename = "affectedHexes")]
+    pub affected_hexes: Vec<HexDto>,
+    #[serde(rename = "impacts")]
+    pub impacts: Vec<UnitImpactPreview>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -289,6 +342,11 @@ pub enum ServerEnvelope {
     Snapshot {
         #[serde(rename = "view")]
         view: BattleSnapshotView,
+    },
+    #[serde(rename = "actionPreview")]
+    ActionPreview {
+        #[serde(rename = "view")]
+        view: ActionPreviewView,
     },
     #[serde(rename = "refusal")]
     Refusal {

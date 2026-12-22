@@ -925,6 +925,7 @@ export class WebGLHexSurface implements BattleHexSurface {
   private snapshot: BattleSnapshotView | null = null;
   private selectedUnitId: number | null = null;
   private hoveredKey: string | null = null;
+  private aimTargetHex: HexDto | null = null;
   private pendingPreview: PendingPreview | null = null;
   private instanceDirty = true;
 
@@ -1111,6 +1112,14 @@ export class WebGLHexSurface implements BattleHexSurface {
         this.lastY = e.clientY;
         return;
       }
+      if (e.target !== this.canvas) {
+        if (this.hoveredKey !== null) {
+          this.hoveredKey = null;
+          this.instanceDirty = true;
+          this.emit({ tag: "hoverHex", hex: null });
+        }
+        return;
+      }
       const hex = this.pickHexAtClient(e.clientX, e.clientY);
       const nextKey = hex !== null ? hexKey(hex) : null;
       if (nextKey !== this.hoveredKey) {
@@ -1125,7 +1134,15 @@ export class WebGLHexSurface implements BattleHexSurface {
       this.pointerDown = false;
       this.canvas.style.cursor = "grab";
       if (!this.dragged) {
-        const hex = this.pickHexAtClient(e.clientX, e.clientY);
+        if (e.target !== this.canvas) {
+        if (this.hoveredKey !== null) {
+          this.hoveredKey = null;
+          this.instanceDirty = true;
+          this.emit({ tag: "hoverHex", hex: null });
+        }
+        return;
+      }
+      const hex = this.pickHexAtClient(e.clientX, e.clientY);
         if (hex !== null) {
           this.handleHexClick(hex);
         }
@@ -1365,6 +1382,11 @@ export class WebGLHexSurface implements BattleHexSurface {
     }
     this.impactOrdered = hexes;
     this.instanceDirty = true;
+  }
+
+  setAimTargetHex(hex: HexDto | null): void {
+    if (this.destroyed) return;
+    this.aimTargetHex = hex;
   }
 
   setHighlightedHexes(hexes: readonly HexDto[], kind: HighlightKind): void {
@@ -2059,7 +2081,8 @@ export class WebGLHexSurface implements BattleHexSurface {
     const hasPreviewTarget =
       this.pendingPreview !== null &&
       (this.pendingPreview.action.tag === "targetSingle" || this.pendingPreview.action.tag === "targetBow");
-    if (!hasTargets && !hasPreviewTarget && !hasImpact) return;
+    const aimHex = this.aimTargetHex ?? (hasPreviewTarget && this.pendingPreview !== null ? this.pendingPreview.hex : null);
+    if (!hasTargets && aimHex === null && !hasImpact) return;
 
     const gl = this.gl;
     gl.useProgram(this.vfxProg);
@@ -2090,16 +2113,16 @@ export class WebGLHexSurface implements BattleHexSurface {
       gl.drawArrays(gl.LINE_STRIP, 0, segs + 1);
     }
 
-    // Draw live 3D aiming arc from active unit to previewed attack target!
-    if (hasPreviewTarget && this.snapshot !== null && this.pendingPreview !== null) {
+    // Draw live 3D aiming arc from active unit to hovered or previewed attack target!
+    if (aimHex !== null && this.snapshot !== null) {
       const activeId = getActiveUnitId(this.snapshot);
       const actor = activeId !== null ? this.unitById.get(activeId) : undefined;
       if (actor !== undefined) {
         const [ox, oz] = hexWorldXZ(actor.pos);
         const ot = this.tileByKey.get(hexKey(actor.pos));
         const oy = (ot !== undefined ? tileHeightFromComp(ot.comp) : 0.6) + 1.45;
-        const [dx, dz] = hexWorldXZ(this.pendingPreview.hex);
-        const dt = this.tileByKey.get(hexKey(this.pendingPreview.hex));
+        const [dx, dz] = hexWorldXZ(aimHex);
+        const dt = this.tileByKey.get(hexKey(aimHex));
         const dy = (dt !== undefined ? tileHeightFromComp(dt.comp) : 0.6) + 1.15;
         const steps = 18;
         const arr = new Float32Array((steps + 1) * 3);

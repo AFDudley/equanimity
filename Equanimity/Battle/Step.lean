@@ -314,22 +314,64 @@ private def applyImpact
       let healed := StatVal.minVal (StatVal.addClamped target.hp amt) target.unit.stats.maxHp
       { st with units := replaceUnitById st.units targetId { target with hp := healed } }
 
+/-- Concept: Every ComputedTargetImpact pairs one affected unit with its authoritative scaled combat impact, delivery schedule, and tile weight. -/
+private structure ComputedTargetImpact where
+  target     : PlacedUnit
+  scaled     : CombatImpact
+  delivery   : DeliveryKind
+  tileWeight : WeightVal
+
+private def computeTargetImpacts
+    (attacker : PlacedUnit) (units : List PlacedUnit) (tiles : List BattleTile)
+    (res : TargetResolution) : List HexCube → List ComputedTargetImpact
+  | [] => []
+  | h :: hs =>
+    match findUnitAtHex units h with
+    | none => computeTargetImpacts attacker units tiles res hs
+    | some target =>
+      let tileComp := findTileComp tiles h
+      let scaled := scaleImpact (calcRawImpact attacker.unit target.unit tileComp) res
+      { target := target, scaled := scaled, delivery := res.delivery, tileWeight := tileComp.weight }
+        :: computeTargetImpacts attacker units tiles res hs
+
+private def applyComputedImpact (acc : ImpactResult) (ci : ComputedTargetImpact) : ImpactResult :=
+  match ci.delivery with
+  | .instant => applyImpact acc ci.target.unit.id ci.scaled
+  | .overTime turns =>
+    { acc with dots := { targetId := ci.target.unit.id, impact := ci.scaled, remaining := turns } :: acc.dots }
+
 private def applyTargetHexes
     (attacker : PlacedUnit) (tiles : List BattleTile)
-    (res : TargetResolution) (acc : ImpactResult) : List HexCube → ImpactResult
-  | [] => acc
-  | h :: hs =>
-    let nextAcc :=
-      match findUnitAtHex acc.units h with
-      | none => acc
-      | some target =>
-        let tileComp := findTileComp tiles h
-        let scaled := scaleImpact (calcRawImpact attacker.unit target.unit tileComp) res
-        match res.delivery with
-        | .instant => applyImpact acc target.unit.id scaled
-        | .overTime turns =>
-          { acc with dots := { targetId := target.unit.id, impact := scaled, remaining := turns } :: acc.dots }
-    applyTargetHexes attacker tiles res nextAcc hs
+    (res : TargetResolution) (acc : ImpactResult) (hexes : List HexCube) : ImpactResult :=
+  (computeTargetImpacts attacker acc.units tiles res hexes).foldl applyComputedImpact acc
+
+private def applyImpactRepeated (hp maxHp : StatVal) (impact : CombatImpact) : Nat → StatVal
+  | 0 => hp
+  | n + 1 =>
+    let stepHp :=
+      match impact with
+      | .damage amt => hp.subClamp amt
+      | .heal amt   => StatVal.minVal (StatVal.addClamped hp amt) maxHp
+    applyImpactRepeated stepHp maxHp impact n
+
+private def computedImpactToPreview (ci : ComputedTargetImpact) : UnitImpactPreview :=
+  let turns : DotRemaining :=
+    match ci.delivery with
+    | .instant => DotRemaining.ofProof 1 (by decide)
+    | .overTime t => t
+  let (kind, amt) :=
+    match ci.scaled with
+    | .damage a => (ImpactKind.damage, a)
+    | .heal a   => (ImpactKind.heal, a)
+  let nextHp := applyImpactRepeated ci.target.hp ci.target.unit.stats.maxHp ci.scaled turns.val
+  { unitId     := ci.target.unit.id
+    pos        := hexToDto ci.target.pos
+    kind       := kind
+    amount     := amt
+    turns      := turns
+    prevHp     := ci.target.hp
+    nextHp     := nextHp
+    tileWeight := ci.tileWeight }
 
 private def hasAnyOccupiedHex (units : List PlacedUnit) : List HexCube → Bool
   | [] => false
@@ -550,6 +592,54 @@ def BattleState.step (st : BattleState) (actor : UnitId) (action : PlyAction) :
         .error (.notActiveUnit uid)
     | .firstAction =>
       stepAuthorized st actor action
+
+private def previewTargetRequest
+    (st : BattleState) (actorUnit : PlacedUnit) (action : PlyAction) (req : TargetRequest) :
+    Except BattleError ActionPreviewView :=
+  match resolveTarget actorUnit.pos (unitWeaponKind actorUnit.unit) req with
+  | .error te => .error (.targetError te)
+  | .ok res =>
+    let hexes := res.affectedHexes.toList
+    let impacts := (computeTargetImpacts actorUnit st.units st.tiles res hexes).map computedImpactToPreview
+    .ok
+      { matchId       := st.matchId
+        seq           := st.seq
+        actor         := actorUnit.unit.id
+        action        := action
+        affectedHexes := hexes.map hexToDto
+        impacts       := impacts }
+
+/-- Read-only authoritative preview of affected hexes and per-unit impacts for an action.
+    Uses the exact same `resolveTarget` and `computeTargetImpacts` core as `BattleState.step`. -/
+def BattleState.previewAction (st : BattleState) (actor : UnitId) (action : PlyAction) :
+    Except BattleError ActionPreviewView :=
+  match st.outcome with
+  | .attackerWins | .defenderWins | .worldWins =>
+    .error .battleAlreadyEnded
+  | .inProgress =>
+    match findUnitById st.units actor with
+    | none => .error .noActiveUnit
+    | some u =>
+      match action with
+      | .targetSingle targetDto =>
+        match hexDtoToCube targetDto with
+        | .error e => .error e
+        | .ok target => previewTargetRequest st u action (.single target)
+      | .targetBow dir targetDtos =>
+        match hexDtosToCubes targetDtos with
+        | .error e => .error e
+        | .ok cubes =>
+          match NonEmpty.ofList? cubes with
+          | none => .error (.targetError .wrongRequestForWeapon)
+          | some ne => previewTargetRequest st u action (.bowVolley dir ne)
+      | .move _ | .mount _ | .pass | .retreat | .surrender =>
+        .ok
+          { matchId       := st.matchId
+            seq           := st.seq
+            actor         := u.unit.id
+            action        := action
+            affectedHexes := []
+            impacts       := [] }
 
 /-- Materialize a forced `.pass` for the active unit when the ply timer expires. -/
 def BattleState.applyTimeout (st : BattleState) : BattleState :=

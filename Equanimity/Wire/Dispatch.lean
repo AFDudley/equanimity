@@ -215,6 +215,10 @@ def dispatchCommand (st : BattleState) (cmd : BattleCommand) : BattleState × Se
     match BattleState.step st actor action with
     | .ok st'    => (st', .snapshot st'.toSnapshotView)
     | .error err => (st, .refusal (battleErrorToWireRefusal err))
+  | .previewAction _ actor action =>
+    match BattleState.previewAction st actor action with
+    | .ok view   => (st, .actionPreview view)
+    | .error err => (st, .refusal (battleErrorToWireRefusal err))
 
 /-- Decode one canonical CBOR `BattleCommand`, dispatch it on `st`, and encode the `ServerEnvelope`. -/
 def dispatchCommandCbor (st : BattleState) (cmdBytes : PayloadBytes) : BattleState × PayloadBytes :=
@@ -260,10 +264,11 @@ def replayCommandsCbor (matchId : FieldId) (cmdsBytes : PayloadBytes) : PayloadB
 /-! ## 6. Pure State-Table Helpers for `EquanimityShell.Ffi` -/
 
 private def commandMatchId? : BattleCommand → Option FieldId
-  | .submitAction matchId _ _ => some matchId
-  | .tickTimeout matchId _    => some matchId
-  | .syncSince matchId _      => some matchId
-  | .handshake _              => none
+  | .submitAction matchId _ _  => some matchId
+  | .previewAction matchId _ _ => some matchId
+  | .tickTimeout matchId _     => some matchId
+  | .syncSince matchId _       => some matchId
+  | .handshake _               => none
 
 private def firstMatchId : List BattleCommand → FieldId
   | [] => defaultMatchId
@@ -332,5 +337,13 @@ theorem dispatchCommand_handshake_mismatch
     (st : BattleState) (h : SchemaHash) (hne : h ≠ btSchemaHash) :
     dispatchCommand st (.handshake h) = (st, .refusal (.schemaMismatch btSchemaHash h)) :=
   dispatchHandshake_ne st btSchemaHash h hne
+
+/-- Enforces: INV-BT-PREVIEW-01 (Read-only preview can never mutate battle state) -/
+theorem dispatchCommand_preview_preserves_state
+    (st : BattleState) (matchId : FieldId) (actor : UnitId) (action : PlyAction) :
+    (dispatchCommand st (.previewAction matchId actor action)).1 = st := by
+  unfold dispatchCommand
+  dsimp only
+  cases BattleState.previewAction st actor action <;> rfl
 
 end Equanimity.Wire.Dispatch

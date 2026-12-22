@@ -77,7 +77,8 @@ pub(crate) async fn validate_command_scope<A: BattleActorHandle>(
             }
         }
         BattleCommand::TickTimeout { match_id, .. }
-        | BattleCommand::SyncSince { match_id, .. } => {
+        | BattleCommand::SyncSince { match_id, .. }
+        | BattleCommand::PreviewAction { match_id, .. } => {
             if *match_id != route_match_id {
                 return Err(format!(
                     "command matchId {match_id} does not match route {route_match_id}"
@@ -230,6 +231,20 @@ mod tests {
                         }
                     }
                 }
+                BattleCommand::PreviewAction {
+                    match_id,
+                    actor,
+                    action,
+                } => ServerEnvelope::ActionPreview {
+                    view: crate::generated::equanimity_wire::ActionPreviewView {
+                        match_id,
+                        seq: 1,
+                        actor,
+                        action,
+                        affected_hexes: vec![],
+                        impacts: vec![],
+                    },
+                },
                 BattleCommand::SubmitAction { match_id, .. }
                 | BattleCommand::SyncSince { match_id, .. }
                 | BattleCommand::TickTimeout { match_id, .. } => {
