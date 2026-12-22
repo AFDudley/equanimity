@@ -158,7 +158,7 @@ layout(location=2) in vec2 aLocal;
 layout(location=3) in float aIsTop;
 layout(location=4) in vec3 aInstPosH;
 layout(location=5) in vec4 aInstComp;
-layout(location=6) in vec4 aInstFlags; // x=select/hover/preview, y=highlight(0 none,1 move,2 attack,3 sextant), z=teamRel(+2 active ally, +1 ally, -1 enemy, +0.5 wild, 0 empty), w=unitElem(0..3)
+layout(location=6) in vec4 aInstFlags; // x=select/hover/preview, y=highlight bitmask (1=move, 2=attackTarget, 4=weaponRange), z=teamRel, w=unitElem(0..3)
 
 uniform mat4 uViewProj;
 uniform float uRadius;
@@ -257,11 +257,15 @@ void main() {
     color = color * (0.86 + 0.22 * clamp(uSunDir.y * 1.4, 0.0, 1.0)) + uSunCol * topSpec * 0.14;
     color *= uBoardDim;
 
-    // Tactical Lean-authoritative Move & Sextant highlights (drawn before unit moat)
-    if (vFlags.y > 0.5 && (vFlags.y < 1.5 || vFlags.y > 2.5)) {
-      vec3 hCol = (vFlags.y < 1.5) ? vec3(0.00, 0.90, 1.00) : vec3(1.00, 0.64, 0.12);
-      float lr = smoothstep(0.80, 0.91, dHex);
-      color = mix(color, hCol, 0.14 + lr * 0.80);
+    // Tactical highlight bitmask: bit0(1)=legalMove (Cyan outer), bit1(2)=legalTarget (Gold lock-on), bit2(4)=weaponRange (Amber inner donut)
+    int hBits = int(floor(vFlags.y + 0.5));
+    if ((hBits & 4) != 0) {
+      float rngRim = smoothstep(0.68, 0.74, dHex) * (1.0 - smoothstep(0.76, 0.81, dHex));
+      color = mix(color, vec3(1.00, 0.62, 0.14), 0.12 + rngRim * 0.68);
+    }
+    if ((hBits & 1) != 0) {
+      float lr = smoothstep(0.82, 0.91, dHex);
+      color = mix(color, vec3(0.00, 0.90, 1.00), 0.14 + lr * 0.82);
     }
 
     // Occupied-tile Contact Moat + directional sun cast shadow + unmistakable TEAM ring
@@ -310,7 +314,7 @@ void main() {
     }
 
     // AUTHORITATIVE LEGAL ATTACK TARGET LOCK-ON (drawn ON TOP of moat/team ring so it is unmistakable!)
-    if (vFlags.y > 1.5 && vFlags.y < 2.5) {
+    if ((hBits & 2) != 0) {
       float outerLock = smoothstep(0.86, 0.92, dHex);
       float innerFill = 1.0 - smoothstep(0.65, 0.85, dHex);
       vec3 lockGold = vec3(1.00, 0.82, 0.22);
@@ -1458,9 +1462,10 @@ export class WebGLHexSurface implements BattleHexSurface {
       const isSelected = u !== undefined && (u.id === this.selectedUnitId || u.id === activeUnitId);
       const isHovered = this.hoveredKey === k;
 
-      const hl = this.highlights.attack.has(k) ? 2
-               : this.highlights.move.has(k) ? 1
-               : this.highlights.sextant.has(k) ? 3 : 0;
+      const hl =
+        (this.highlights.move.has(k) ? 1 : 0) |
+        (this.highlights.attack.has(k) ? 2 : 0) |
+        (this.highlights.sextant.has(k) ? 4 : 0);
 
       let teamRel = 0;
       if (u !== undefined) {

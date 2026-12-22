@@ -733,6 +733,16 @@ const HUD_CSS = `
   color: var(--eq-void);
 }
 
+.eq-hud-btn-pass-prompt {
+  background: var(--eq-accent-warn);
+  color: var(--eq-void);
+  border: 1px solid #FFF2A6;
+}
+.eq-hud-btn-pass-prompt:hover:not(:disabled) {
+  background: #FFF2A6;
+  color: var(--eq-void);
+}
+
 .eq-hud-btn-retreat {
   color: var(--eq-accent-warn);
 }
@@ -872,6 +882,7 @@ export class DomBattleHud implements BattleHudSurface {
   private readonly surrenderBtn: HTMLButtonElement;
 
   private readonly actionListeners = new Set<(action: PlyAction) => void>();
+  private readonly selectUnitListeners = new Set<(unitId: number) => void>();
 
   private localPlayerId = 1;
   private localTurnActive = true;
@@ -940,6 +951,9 @@ export class DomBattleHud implements BattleHudSurface {
       this.inspector.setCollapsed(false);
     }
     this.renderQueueAndInspector(this.lastState, unitId);
+    for (const listener of this.selectUnitListeners) {
+      listener(unitId);
+    }
   };
 
   constructor(mount: HTMLElement) {
@@ -1227,11 +1241,19 @@ export class DomBattleHud implements BattleHudSurface {
       const actUnit = findUnitById(snapshot, getActiveUnitId(snapshot));
       const rng = actUnit === null ? "" : (actUnit.weapon === "sword" || actUnit.weapon === "glove" ? "RNG 1" : "RNG 5–8");
       const nTgt = snapshot.legalTargets.length;
-      this.rangePillEl.textContent = nTgt > 0
-        ? `ATTACK READY (${nTgt} GOLD LOCK-ON · ${rng})`
-        : `NO TARGETS IN RANGE (${rng})`;
-      this.rangePillEl.style.borderColor = nTgt > 0 ? "#FF9E1B" : "";
-      this.rangePillEl.style.color = nTgt > 0 ? "#FF9E1B" : "#8E939E";
+      const nMov = snapshot.legalMoves.length;
+      const mustPass = this.localTurnActive && snapshot.outcome === "inProgress" && nTgt === 0 && nMov === 0;
+      if (mustPass) {
+        this.rangePillEl.textContent = `NO ACTIONS LEFT (${rng}) · PASS TO END TURN`;
+        this.rangePillEl.style.borderColor = "#FF9E1B";
+        this.rangePillEl.style.color = "#FF9E1B";
+      } else {
+        this.rangePillEl.textContent = nTgt > 0
+          ? `ATTACK READY (${nTgt} GOLD LOCK-ON · ${rng})`
+          : `NO TARGETS IN RANGE (${rng})`;
+        this.rangePillEl.style.borderColor = nTgt > 0 ? "#FF9E1B" : "";
+        this.rangePillEl.style.color = nTgt > 0 ? "#FF9E1B" : "#8E939E";
+      }
 
       const antiStall = formatAntiStall(snapshot.passStreak, snapshot.stallTurns);
       this.passStreakEl.textContent = antiStall.passStreakText;
@@ -1272,10 +1294,17 @@ export class DomBattleHud implements BattleHudSurface {
     // Action buttons
     const isBattleEnded = snapshot !== null && snapshot.outcome !== "inProgress";
     this.canSubmit = mismatch === null && !isBattleEnded && this.localTurnActive;
+    const mustPassNow =
+      this.canSubmit &&
+      snapshot !== null &&
+      snapshot.legalMoves.length === 0 &&
+      snapshot.legalTargets.length === 0;
 
     this.confirmBtn.textContent = formatConfirmActionLabel(pendingAction);
     this.confirmBtn.disabled = !this.canSubmit || pendingAction === null;
     this.passBtn.disabled = !this.canSubmit;
+    this.passBtn.classList.toggle("eq-hud-btn-pass-prompt", mustPassNow);
+    this.passBtn.textContent = mustPassNow ? "Pass (End Turn)" : "Pass";
     this.retreatBtn.disabled = !this.canSubmit;
     this.surrenderBtn.disabled = !this.canSubmit;
   }
@@ -1391,6 +1420,13 @@ export class DomBattleHud implements BattleHudSurface {
 
     this.statusRowEl.appendChild(camStrip);
     this.statusRowEl.appendChild(modeStrip);
+  }
+
+  onSelectUnit(listener: (unitId: number) => void): () => void {
+    this.selectUnitListeners.add(listener);
+    return () => {
+      this.selectUnitListeners.delete(listener);
+    };
   }
 
   onSubmitAction(listener: (action: PlyAction) => void): () => void {

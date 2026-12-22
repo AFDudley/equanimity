@@ -1,4 +1,5 @@
-import type { BattleSnapshotView, PlyAction } from "./generated/equanimity_wire";
+import type { BattleSnapshotView, HexDto, PlyAction } from "./generated/equanimity_wire";
+import { hexDistance } from "./hex/geometry";
 import { WebGLHexSurface } from "./hex/renderer";
 import { WebGLJuiceDispatcher } from "./juice/effects";
 import { EquanimityNetClient } from "./net/client";
@@ -53,14 +54,36 @@ function boot(): void {
   let lastSnapshot: BattleSnapshotView | null = null;
   let pendingAction: PlyAction | null = null;
 
+  const computeWeaponRangeHexes = (snap: BattleSnapshotView): readonly HexDto[] => {
+    const activeId = getActiveUnitId(snap);
+    const previewMove = pendingAction !== null && pendingAction.tag === "move" ? pendingAction.dest : null;
+    const focusId = previewMove !== null ? activeId : (selectedUnitId ?? activeId);
+    const unit = focusId === null ? undefined : snap.units.find((u) => u.id === focusId);
+    if (unit === undefined) return [];
+    const origin = previewMove !== null && unit.id === activeId ? previewMove : unit.pos;
+    const isMelee = unit.weapon === "sword" || unit.weapon === "glove";
+    const out: HexDto[] = [];
+    for (const t of snap.tiles) {
+      const d = hexDistance(origin, t.pos);
+      if (isMelee ? d === 1 : d >= 5 && d <= 8) {
+        out.push(t.pos);
+      }
+    }
+    return out;
+  };
+
   const refreshHighlights = (): void => {
     const snap = net.getState().snapshot;
     if (snap === null || snap.outcome !== "inProgress") {
       hexSurface.setHighlightedHexes([], "move");
       hexSurface.setHighlightedHexes([], "attack");
+      hexSurface.setHighlightedHexes([], "sextant");
       hud.setLocalTurn(false);
       return;
     }
+    // Always display weapon target range for the selected unit (or projected from a previewed move!)
+    hexSurface.setHighlightedHexes(computeWeaponRangeHexes(snap), "sextant");
+
     const activeId = getActiveUnitId(snap);
     const activeUnit = activeId === null ? undefined : snap.units.find((u) => u.id === activeId);
     const isLocalTurn = activeUnit !== undefined && activeUnit.owner === localPlayerId;
@@ -151,12 +174,19 @@ function boot(): void {
         return;
       case "previewAction":
         pendingAction = ev.action;
+        refreshHighlights();
         refreshHud();
         return;
       case "confirmAction":
         submitPlyAction(ev.action);
         return;
     }
+  });
+
+  hud.onSelectUnit((unitId) => {
+    selectedUnitId = unitId;
+    refreshHighlights();
+    refreshHud();
   });
 
   hud.onSubmitAction((action) => {
