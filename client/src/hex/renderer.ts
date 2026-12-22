@@ -49,19 +49,33 @@ interface LoadedMesh {
   readonly bSize: readonly [number, number, number];
 }
 
+export interface ProjectedUnitAnchor {
+  readonly unit: BattleUnitView;
+  readonly screenX: number;
+  readonly screenY: number;
+  readonly visible: boolean;
+}
+
 interface UnitAnimState {
   wx: number;
   wy: number;
   wz: number;
   facingRad: number;
+  offX: number;
+  offZ: number;
+  flash: number;
+  flashR: number;
+  flashG: number;
+  flashB: number;
 }
 
 interface ActiveVfx {
-  readonly kind: "arc" | "beam" | "ring" | "slash";
+  readonly kind: "arc" | "beam" | "ring" | "slash" | "shield" | "shatter";
   readonly points: readonly (readonly [number, number, number])[];
   readonly color: readonly [number, number, number];
   readonly startMs: number;
   readonly durationMs: number;
+  readonly width?: number;
 }
 
 const SQRT3 = Math.sqrt(3);
@@ -523,6 +537,7 @@ uniform vec3 uSunCol;
 uniform vec3 uSkyCol;
 uniform vec3 uTileBounce;
 uniform float uTeamRel; // +2 active ally, +1 ally, -1 enemy, 0 wild
+uniform vec4 uHitFlash; // rgb = flash color, a = intensity 0..1
 
 out vec4 fragColor;
 
@@ -571,7 +586,8 @@ void main() {
                    : (uTeamRel < -0.5) ? vec3(1.0, 0.18, 0.14)
                    : vec3(1.0, 0.65, 0.14);
       vec3 rim = mix(uTint, teamRim, 0.52) * fresnel * (0.48 + 0.36 * uDistFactor) + uSunCol * spec * 0.52;
-      fragColor = vec4(clamp(direct + bounce + rim, 0.0, 1.0), 1.0);
+      vec3 bodyCol = mix(direct + bounce + rim, uHitFlash.rgb, uHitFlash.a * 0.85);
+      fragColor = vec4(clamp(bodyCol, 0.0, 1.0), 1.0);
     }
     return;
   }
@@ -581,6 +597,7 @@ void main() {
            + uTileBounce * groundBounce * 0.22
            + uTint * fresnel * (1.05 + 0.40 * uDistFactor)
            + mix(uTint, uSunCol, 0.65) * spec * 0.72;
+  lit = mix(lit, uHitFlash.rgb, uHitFlash.a * 0.75);
   float alpha = clamp(0.46 + 0.24 * uDistFactor + fresnel * 0.34, 0.14, 0.95);
   if (uStage < 1.5) { lit *= 0.64; alpha *= 0.54; }
   fragColor = vec4(clamp(lit, 0.0, 1.0), alpha);
@@ -883,6 +900,7 @@ export class WebGLHexSurface implements BattleHexSurface {
   private readonly unitById = new Map<number, BattleUnitView>();
   private readonly unitAnims = new Map<number, UnitAnimState>();
   private readonly activeVfx: ActiveVfx[] = [];
+  private readonly frameProjectListeners = new Set<(anchors: readonly ProjectedUnitAnchor[]) => void>();
   private readonly highlights: Record<HighlightKind, Map<string, HexDto>> = {
     move: new Map(),
     attack: new Map(),
@@ -991,6 +1009,7 @@ export class WebGLHexSurface implements BattleHexSurface {
       skyCol: gl.getUniformLocation(this.unitProg, "uSkyCol"),
       tileBounce: gl.getUniformLocation(this.unitProg, "uTileBounce"),
       teamRel: gl.getUniformLocation(this.unitProg, "uTeamRel"),
+      hitFlash: gl.getUniformLocation(this.unitProg, "uHitFlash"),
     };
     this.outlineLoc = {
       vp: gl.getUniformLocation(this.outlineProg, "uViewProj"),
@@ -1146,6 +1165,97 @@ export class WebGLHexSurface implements BattleHexSurface {
     this.retroMode = mode;
   }
 
+  onFrameProject(listener: (anchors: readonly ProjectedUnitAnchor[]) => void): () => void {
+    this.frameProjectListeners.add(listener);
+    return () => { this.frameProjectListeners.delete(listener); };
+  }
+
+  projectHexToScreen(hex: HexDto, yOff = 2.1): { readonly x: number; readonly y: number; readonly visible: boolean } {
+    const [wx, wz] = hexWorldXZ(hex);
+    const t = this.tileByKey.get(hexKey(hex));
+    const wy = (t !== undefined ? tileHeightFromComp(t.comp) : 0.6) + yOff;
+    return this.projectWorld(wx, wy, wz);
+  }
+
+  private projectWorld(wx: number, wy: number, wz: number): { readonly x: number; readonly y: number; readonly visible: boolean } {
+    if (this.lastVP === null) return { x: 0, y: 0, visible: false };
+    const m = this.lastVP;
+    const cx = (m[0] ?? 0) * wx + (m[4] ?? 0) * wy + (m[8] ?? 0) * wz + (m[12] ?? 0);
+    const cy = (m[1] ?? 0) * wx + (m[5] ?? 0) * wy + (m[9] ?? 0) * wz + (m[13] ?? 0);
+    const cz = (m[2] ?? 0) * wx + (m[6] ?? 0) * wy + (m[10] ?? 0) * wz + (m[14] ?? 0);
+    const cw = (m[3] ?? 0) * wx + (m[7] ?? 0) * wy + (m[11] ?? 0) * wz + (m[15] ?? 0);
+    if (cw <= 0.001) return { x: 0, y: 0, visible: false };
+    const ndcX = cx / cw, ndcY = cy / cw, ndcZ = cz / cw;
+    const rect = this.canvas.getBoundingClientRect();
+    return {
+      x: (ndcX * 0.5 + 0.5) * rect.width,
+      y: (0.5 - ndcY * 0.5) * rect.height,
+      visible: ndcZ >= -1 && ndcZ <= 1 && ndcX >= -1.15 && ndcX <= 1.15 && ndcY >= -1.15 && ndcY <= 1.15,
+    };
+  }
+
+  triggerUnitLunge(unitId: number, targetHex: HexDto): void {
+    const anim = this.unitAnims.get(unitId);
+    if (anim === undefined) return;
+    const [tx, tz] = hexWorldXZ(targetHex);
+    const dx = tx - anim.wx, dz = tz - anim.wz;
+    const len = Math.hypot(dx, dz) || 1;
+    anim.offX += (dx / len) * 0.55;
+    anim.offZ += (dz / len) * 0.55;
+    anim.facingRad = Math.atan2(dx, dz);
+  }
+
+  triggerUnitHit(unitId: number, fromHex: HexDto | null, color: readonly [number, number, number] = [1.0, 0.92, 0.90]): void {
+    const anim = this.unitAnims.get(unitId);
+    if (anim === undefined) return;
+    if (fromHex !== null) {
+      const [fx, fz] = hexWorldXZ(fromHex);
+      const dx = anim.wx - fx, dz = anim.wz - fz;
+      const len = Math.hypot(dx, dz) || 1;
+      anim.offX += (dx / len) * 0.42;
+      anim.offZ += (dz / len) * 0.42;
+    }
+    anim.flash = 1.0;
+    anim.flashR = color[0];
+    anim.flashG = color[1];
+    anim.flashB = color[2];
+  }
+
+  emitTileDefenseShield(hex: HexDto, tileComp?: StoneDto): void {
+    const now = performance.now();
+    const [wx, wz] = hexWorldXZ(hex);
+    const t = this.tileByKey.get(hexKey(hex));
+    const comp = tileComp ?? t?.comp;
+    const wy = comp !== undefined ? tileHeightFromComp(comp) : 0.6;
+    const bounce = comp !== undefined ? tileBounceRGB(comp) : [0.35, 0.85, 1.0] as const;
+    const col: readonly [number, number, number] = [
+      Math.min(1, bounce[0] * 0.9 + 0.38),
+      Math.min(1, bounce[1] * 0.9 + 0.48),
+      Math.min(1, bounce[2] * 0.9 + 0.58),
+    ];
+    this.activeVfx.push({
+      kind: "shield",
+      points: [[wx, wy, wz]],
+      color: col,
+      startMs: now,
+      durationMs: 920,
+    });
+  }
+
+  emitKoShatter(hex: HexDto, elem: Element): void {
+    const now = performance.now();
+    const [wx, wz] = hexWorldXZ(hex);
+    const t = this.tileByKey.get(hexKey(hex));
+    const wy = (t !== undefined ? tileHeightFromComp(t.comp) : 0.6) + 1.1;
+    this.activeVfx.push({
+      kind: "shatter",
+      points: [[wx, wy, wz]],
+      color: ELEM_RGB[elem],
+      startMs: now,
+      durationMs: 850,
+    });
+  }
+
   emitVfx(ev: JuiceEvent): void {
     const now = performance.now();
     const getPos = (hex: HexDto, yOff: number): [number, number, number] => {
@@ -1158,29 +1268,39 @@ export class WebGLHexSurface implements BattleHexSurface {
     if (ev.tag === "bowVolley") {
       const o = getPos(ev.origin, 1.55);
       for (const tgt of ev.targets) {
-        const d = getPos(tgt, 0.9);
+        const d = getPos(tgt, 1.05);
         const pts: [number, number, number][] = [];
-        for (let i = 0; i <= 18; i++) {
-          const t = i / 18;
-          const arcH = Math.sin(t * Math.PI) * 2.4;
+        for (let i = 0; i <= 20; i++) {
+          const t = i / 20;
+          const arcH = Math.sin(t * Math.PI) * 2.8;
           pts.push([o[0] + (d[0] - o[0]) * t, o[1] + (d[1] - o[1]) * t + arcH, o[2] + (d[2] - o[2]) * t]);
         }
-        this.activeVfx.push({ kind: "arc", points: pts, color: [0.22, 0.96, 1.0], startMs: now, durationMs: 520 });
+        this.activeVfx.push({ kind: "arc", points: pts, color: [0.22, 0.96, 1.0], startMs: now, durationMs: 680, width: 0.22 });
+        this.activeVfx.push({ kind: "ring", points: [getPos(tgt, 0.45)], color: [0.35, 0.96, 1.0], startMs: now + 180, durationMs: 480 });
       }
     } else if (ev.tag === "wandSurge") {
-      const pts = [getPos(ev.origin, 1.35), ...ev.line.map((h) => getPos(h, 0.95))];
+      const pts = [getPos(ev.origin, 1.45), ...ev.line.map((h) => getPos(h, 1.10))];
       const col = ev.isHeal ? [0.22, 1.0, 0.56] as const : ELEM_RGB[ev.element];
-      this.activeVfx.push({ kind: "beam", points: pts, color: col, startMs: now, durationMs: 480 });
-    } else if (ev.tag === "swordStrike") {
-      const c = getPos(ev.target, 1.15);
-      const pts: [number, number, number][] = [];
-      for (let i = 0; i <= 12; i++) {
-        const a = -0.9 + (i / 12) * 1.8;
-        pts.push([c[0] + Math.cos(a) * 1.15, c[1] + (i / 12 - 0.5) * 1.1, c[2] + Math.sin(a) * 1.15]);
+      this.activeVfx.push({ kind: "beam", points: pts, color: col, startMs: now, durationMs: 660, width: 0.28 });
+      const last = ev.line[ev.line.length - 1];
+      if (last !== undefined) {
+        this.activeVfx.push({ kind: "ring", points: [getPos(last, 0.45)], color: col, startMs: now + 100, durationMs: 520 });
       }
-      this.activeVfx.push({ kind: "slash", points: pts, color: [1.0, 0.25, 0.58], startMs: now, durationMs: 360 });
-    } else if (ev.tag === "gloveEmber" || ev.tag === "nescientMove" || ev.tag === "stoneShatter") {
-      const h = ev.tag === "nescientMove" ? ev.to : ev.tag === "gloveEmber" ? ev.target : ev.hex;
+    } else if (ev.tag === "swordStrike") {
+      const c = getPos(ev.target, 1.20);
+      const pts: [number, number, number][] = [];
+      for (let i = 0; i <= 14; i++) {
+        const a = -1.1 + (i / 14) * 2.2;
+        pts.push([c[0] + Math.cos(a) * 1.25, c[1] + (i / 14 - 0.5) * 1.35, c[2] + Math.sin(a) * 1.25]);
+      }
+      this.activeVfx.push({ kind: "slash", points: pts, color: [1.0, 0.30, 0.56], startMs: now, durationMs: 460, width: 0.26 });
+      this.activeVfx.push({ kind: "ring", points: [getPos(ev.target, 0.35)], color: [1.0, 0.78, 0.28], startMs: now, durationMs: 420 });
+    } else if (ev.tag === "gloveEmber") {
+      const col = ELEM_RGB[ev.element];
+      this.activeVfx.push({ kind: "ring", points: [getPos(ev.target, 0.35)], color: col, startMs: now, durationMs: 560 });
+      this.activeVfx.push({ kind: "ring", points: [getPos(ev.target, 0.95)], color: [1.0, 0.95, 0.85], startMs: now + 110, durationMs: 520 });
+    } else if (ev.tag === "nescientMove" || ev.tag === "stoneShatter") {
+      const h = ev.tag === "nescientMove" ? ev.to : ev.hex;
       const col = ev.tag === "nescientMove" ? [0.14, 0.85, 1.0] as const : ELEM_RGB[ev.element];
       this.activeVfx.push({ kind: "ring", points: [getPos(h, 0.28)], color: col, startMs: now, durationMs: 460 });
     }
@@ -1718,6 +1838,7 @@ export class WebGLHexSurface implements BattleHexSurface {
         useOutline: boolean,
         bounce: readonly [number, number, number],
         teamRel: number,
+        hitFlash: readonly [number, number, number, number] = [1, 1, 1, 0],
       ): void => {
         if (mesh === undefined) return;
         const rimColor: readonly [number, number, number] =
@@ -1767,6 +1888,7 @@ export class WebGLHexSurface implements BattleHexSurface {
         gl.uniform3fv(this.unitLoc["skyCol"]!, sun.skyCol);
         gl.uniform3fv(this.unitLoc["tileBounce"]!, bounce);
         gl.uniform1f(this.unitLoc["teamRel"]!, teamRel);
+        gl.uniform4f(this.unitLoc["hitFlash"]!, hitFlash[0], hitFlash[1], hitFlash[2], hitFlash[3]);
 
         gl.disable(gl.BLEND);
         gl.depthMask(true);
@@ -1789,7 +1911,10 @@ export class WebGLHexSurface implements BattleHexSurface {
       };
 
       const padMesh = this.meshes.get("nescient_pad");
-      const alphaLerp = Math.min(1, dt * 11);
+      const alphaLerp = Math.min(1, dt * 10);
+      const decayOff = Math.exp(-dt * 9.5);
+      const decayFlash = Math.exp(-dt * 7.5);
+      const projectedAnchors: ProjectedUnitAnchor[] = [];
 
       for (const unit of this.snapshot.units) {
         const tint = ELEM_RGB[unit.primary];
@@ -1817,22 +1942,26 @@ export class WebGLHexSurface implements BattleHexSurface {
           const tx = sumX / count, tz = sumZ / count;
           let anim = this.unitAnims.get(unit.id);
           if (anim === undefined) {
-            anim = { wx: tx, wy: maxH, wz: tz, facingRad: targetFacing };
+            anim = { wx: tx, wy: maxH, wz: tz, facingRad: targetFacing, offX: 0, offZ: 0, flash: 0, flashR: 1, flashG: 1, flashB: 1 };
             this.unitAnims.set(unit.id, anim);
           } else {
             anim.wx += (tx - anim.wx) * alphaLerp;
             anim.wy += (maxH - anim.wy) * alphaLerp;
             anim.wz += (tz - anim.wz) * alphaLerp;
             anim.facingRad += angleDelta(anim.facingRad, targetFacing) * alphaLerp;
+            anim.offX *= decayOff; anim.offZ *= decayOff; anim.flash *= decayFlash;
           }
           const nMesh = this.meshes.get(NESCIENT_MESH_BY_ELEM[unit.primary]);
           const hov = (0.5 + 0.5 * Math.sin(tSec * 1.7 + unit.id)) * 0.10;
-          drawMesh(nMesh, anim.wx, anim.wy, anim.wz, tint, anim.facingRad, hov, true, true, avgBounce, teamRel);
+          const hf: readonly [number, number, number, number] = [anim.flashR, anim.flashG, anim.flashB, anim.flash];
+          drawMesh(nMesh, anim.wx + anim.offX, anim.wy, anim.wz + anim.offZ, tint, anim.facingRad, hov, true, true, avgBounce, teamRel, hf);
 
           if (unit.kind === "mounted" && nMesh !== undefined) {
             const rMesh = this.meshes.get(scientMeshId(unit.weapon, unit.id));
-            drawMesh(rMesh, anim.wx, anim.wy + nMesh.saddleY - 0.12 + hov, anim.wz, tint, anim.facingRad, hov * 0.35, true, true, tint, teamRel);
+            drawMesh(rMesh, anim.wx + anim.offX, anim.wy + nMesh.saddleY - 0.12 + hov, anim.wz + anim.offZ, tint, anim.facingRad, hov * 0.35, true, true, tint, teamRel, hf);
           }
+          const prj = this.projectWorld(anim.wx, anim.wy + (unit.kind === "mounted" ? 3.55 : 2.35), anim.wz);
+          projectedAnchors.push({ unit, screenX: prj.x, screenY: prj.y, visible: prj.visible });
         } else {
           const tile = this.tileByKey.get(hexKey(unit.pos));
           const th = tile !== undefined ? tileHeightFromComp(tile.comp) : 0.4;
@@ -1840,18 +1969,26 @@ export class WebGLHexSurface implements BattleHexSurface {
           const bounce = tile !== undefined ? tileBounceRGB(tile.comp) : [0.2, 0.24, 0.3] as const;
           let anim = this.unitAnims.get(unit.id);
           if (anim === undefined) {
-            anim = { wx: tx, wy: th, wz: tz, facingRad: targetFacing };
+            anim = { wx: tx, wy: th, wz: tz, facingRad: targetFacing, offX: 0, offZ: 0, flash: 0, flashR: 1, flashG: 1, flashB: 1 };
             this.unitAnims.set(unit.id, anim);
           } else {
             anim.wx += (tx - anim.wx) * alphaLerp;
             anim.wy += (th - anim.wy) * alphaLerp;
             anim.wz += (tz - anim.wz) * alphaLerp;
             anim.facingRad += angleDelta(anim.facingRad, targetFacing) * alphaLerp;
+            anim.offX *= decayOff; anim.offZ *= decayOff; anim.flash *= decayFlash;
           }
           const sMesh = this.meshes.get(scientMeshId(unit.weapon, unit.id));
           const hov = (0.5 + 0.5 * Math.sin(tSec * 2.0 + unit.id * 1.15)) * 0.08;
-          drawMesh(sMesh, anim.wx, anim.wy, anim.wz, tint, anim.facingRad, hov, false, true, bounce, teamRel);
+          const hf: readonly [number, number, number, number] = [anim.flashR, anim.flashG, anim.flashB, anim.flash];
+          drawMesh(sMesh, anim.wx + anim.offX, anim.wy, anim.wz + anim.offZ, tint, anim.facingRad, hov, false, true, bounce, teamRel, hf);
+          const prj = this.projectWorld(anim.wx, anim.wy + 2.38, anim.wz);
+          projectedAnchors.push({ unit, screenX: prj.x, screenY: prj.y, visible: prj.visible });
         }
+      }
+
+      for (const listener of this.frameProjectListeners) {
+        listener(projectedAnchors);
       }
     }
 
@@ -1951,47 +2088,142 @@ export class WebGLHexSurface implements BattleHexSurface {
     gl.uniformMatrix4fv(this.vfxLoc["vp"]!, false, vp);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+    gl.disable(gl.CULL_FACE);
     gl.depthMask(false);
+
+    const drawRibbon = (pts: readonly (readonly [number, number, number])[], halfW: number): void => {
+      if (pts.length < 2) return;
+      const verts: number[] = [];
+      for (let k = 0; k < pts.length - 1; k++) {
+        const a = pts[k]!, b = pts[k + 1]!;
+        const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2];
+        const vx = this.lastEye[0] - a[0], vy = this.lastEye[1] - a[1], vz = this.lastEye[2] - a[2];
+        // Cross product (dir x view) gives camera-facing ribbon perpendicular
+        let sx = dy * vz - dz * vy;
+        let sy = dz * vx - dx * vz;
+        let sz = dx * vy - dy * vx;
+        const sl = Math.hypot(sx, sy, sz) || 1;
+        sx = (sx / sl) * halfW; sy = (sy / sl) * halfW; sz = (sz / sl) * halfW;
+        const tA = Math.sin((k / (pts.length - 1)) * Math.PI);
+        const tB = Math.sin(((k + 1) / (pts.length - 1)) * Math.PI);
+        const wA = 0.25 + 0.75 * tA, wB = 0.25 + 0.75 * tB;
+        const a1 = [a[0] - sx * wA, a[1] - sy * wA, a[2] - sz * wA] as const;
+        const a2 = [a[0] + sx * wA, a[1] + sy * wA, a[2] + sz * wA] as const;
+        const b1 = [b[0] - sx * wB, b[1] - sy * wB, b[2] - sz * wB] as const;
+        const b2 = [b[0] + sx * wB, b[1] + sy * wB, b[2] + sz * wB] as const;
+        verts.push(...a1, ...a2, ...b2, ...a1, ...b2, ...b1);
+      }
+      const arr = new Float32Array(verts);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.vfxBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, arr, gl.DYNAMIC_DRAW);
+      gl.drawArrays(gl.TRIANGLES, 0, verts.length / 3);
+    };
 
     for (let i = this.activeVfx.length - 1; i >= 0; i--) {
       const fx = this.activeVfx[i]!;
+      if (nowMs < fx.startMs) continue;
       const t = (nowMs - fx.startMs) / fx.durationMs;
       if (t >= 1) {
         this.activeVfx.splice(i, 1);
         continue;
       }
       const alpha = Math.sin(t * Math.PI);
-      gl.uniform4f(this.vfxLoc["color"]!, fx.color[0], fx.color[1], fx.color[2], alpha);
 
-      if (fx.kind === "ring") {
+      if (fx.kind === "shield") {
+        // 3D Crystalline Hexagonal Aegis Prism rising from the strong defensive tile!
         const c = fx.points[0]!;
-        const r = 0.45 + t * 1.65;
+        const rise = Math.min(1, t * 3.2);
+        const hTop = 2.55 * rise;
+        const r = 0.96 + 0.08 * Math.sin(t * Math.PI);
+        const corners: [number, number][] = [];
+        for (let k = 0; k < 6; k++) {
+          const ang = -Math.PI / 6 + (k * Math.PI) / 3;
+          corners.push([c[0] + Math.cos(ang) * r, c[2] + Math.sin(ang) * r]);
+        }
+        // Translucent 6-sided crystal prism walls
+        const wallVerts: number[] = [];
+        for (let k = 0; k < 6; k++) {
+          const p1 = corners[k]!, p2 = corners[(k + 1) % 6]!;
+          const y0 = c[1] + 0.02, y1 = c[1] + hTop;
+          wallVerts.push(
+            p1[0], y0, p1[1],  p2[0], y0, p2[1],  p2[0], y1, p2[1],
+            p1[0], y0, p1[1],  p2[0], y1, p2[1],  p1[0], y1, p1[1],
+          );
+        }
+        gl.uniform4f(this.vfxLoc["color"]!, fx.color[0], fx.color[1], fx.color[2], alpha * 0.34);
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.vfxBuf);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(wallVerts), gl.DYNAMIC_DRAW);
+        gl.drawArrays(gl.TRIANGLES, 0, wallVerts.length / 3);
+
+        // Bright crystalline hex crown + rising pulse belt + 6 vertical ribs
+        const edgeVerts: number[] = [];
+        const beltY = c[1] + hTop * (0.2 + 0.8 * t);
+        for (let k = 0; k < 6; k++) {
+          const p1 = corners[k]!, p2 = corners[(k + 1) % 6]!;
+          // Top hex ring
+          edgeVerts.push(p1[0], c[1] + hTop, p1[1], p2[0], c[1] + hTop, p2[1]);
+          // Rising shockwave belt
+          edgeVerts.push(p1[0], beltY, p1[1], p2[0], beltY, p2[1]);
+          // Vertical crystal rib
+          edgeVerts.push(p1[0], c[1] + 0.02, p1[1], p1[0], c[1] + hTop, p1[1]);
+        }
+        gl.uniform4f(this.vfxLoc["color"]!, 0.92, 0.98, 1.0, alpha * 0.95);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(edgeVerts), gl.DYNAMIC_DRAW);
+        gl.drawArrays(gl.LINES, 0, edgeVerts.length / 3);
+      } else if (fx.kind === "shatter") {
+        // 12 radial crystal shards bursting from defeated unit!
+        const c = fx.points[0]!;
+        const shardVerts: number[] = [];
+        for (let k = 0; k < 12; k++) {
+          const ang = (k / 12) * Math.PI * 2 + 0.23;
+          const speed = 1.6 + (k % 3) * 0.55;
+          const dist = t * speed;
+          const sx = c[0] + Math.cos(ang) * dist;
+          const sz = c[2] + Math.sin(ang) * dist;
+          const sy = c[1] + Math.sin(t * Math.PI) * (1.1 + (k % 2) * 0.6) - t * t * 0.9;
+          const szR = 0.22 * (1 - t * 0.7);
+          shardVerts.push(
+            sx, sy + szR, sz,
+            sx + Math.cos(ang + 1.5) * szR, sy - szR * 0.5, sz + Math.sin(ang + 1.5) * szR,
+            sx + Math.cos(ang - 1.5) * szR, sy - szR * 0.5, sz + Math.sin(ang - 1.5) * szR,
+          );
+        }
+        gl.uniform4f(this.vfxLoc["color"]!, fx.color[0], fx.color[1], fx.color[2], (1 - t) * 0.95);
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.vfxBuf);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(shardVerts), gl.DYNAMIC_DRAW);
+        gl.drawArrays(gl.TRIANGLES, 0, shardVerts.length / 3);
+      } else if (fx.kind === "ring") {
+        // Expanding glowing flat ribbon ring
+        const c = fx.points[0]!;
+        const rInner = 0.38 + t * 1.45;
+        const rOuter = rInner + 0.16 * (1 - t * 0.5);
         const segs = 24;
-        const arr = new Float32Array((segs + 1) * 3);
-        for (let s = 0; s <= segs; s++) {
-          const a = (s / segs) * Math.PI * 2;
-          arr[s * 3 + 0] = c[0] + Math.cos(a) * r;
-          arr[s * 3 + 1] = c[1];
-          arr[s * 3 + 2] = c[2] + Math.sin(a) * r;
+        const verts: number[] = [];
+        for (let s = 0; s < segs; s++) {
+          const a0 = (s / segs) * Math.PI * 2;
+          const a1 = ((s + 1) / segs) * Math.PI * 2;
+          const i0 = [c[0] + Math.cos(a0) * rInner, c[1], c[2] + Math.sin(a0) * rInner] as const;
+          const o0 = [c[0] + Math.cos(a0) * rOuter, c[1], c[2] + Math.sin(a0) * rOuter] as const;
+          const i1 = [c[0] + Math.cos(a1) * rInner, c[1], c[2] + Math.sin(a1) * rInner] as const;
+          const o1 = [c[0] + Math.cos(a1) * rOuter, c[1], c[2] + Math.sin(a1) * rOuter] as const;
+          verts.push(...i0, ...o0, ...o1, ...i0, ...o1, ...i1);
         }
+        gl.uniform4f(this.vfxLoc["color"]!, fx.color[0], fx.color[1], fx.color[2], alpha * 0.85);
         gl.bindBuffer(gl.ARRAY_BUFFER, this.vfxBuf);
-        gl.bufferData(gl.ARRAY_BUFFER, arr, gl.DYNAMIC_DRAW);
-        gl.drawArrays(gl.LINE_STRIP, 0, segs + 1);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(verts), gl.DYNAMIC_DRAW);
+        gl.drawArrays(gl.TRIANGLES, 0, verts.length / 3);
       } else {
-        const arr = new Float32Array(fx.points.length * 3);
-        for (let k = 0; k < fx.points.length; k++) {
-          const p = fx.points[k]!;
-          arr[k * 3 + 0] = p[0];
-          arr[k * 3 + 1] = p[1];
-          arr[k * 3 + 2] = p[2];
-        }
-        gl.bindBuffer(gl.ARRAY_BUFFER, this.vfxBuf);
-        gl.bufferData(gl.ARRAY_BUFFER, arr, gl.DYNAMIC_DRAW);
-        gl.drawArrays(gl.LINE_STRIP, 0, fx.points.length);
+        // Thick outer colored glow ribbon + blazing white-hot inner core ribbon
+        const w = fx.width ?? 0.22;
+        gl.uniform4f(this.vfxLoc["color"]!, fx.color[0], fx.color[1], fx.color[2], alpha * 0.72);
+        drawRibbon(fx.points, w);
+        gl.uniform4f(this.vfxLoc["color"]!, 0.98, 0.99, 1.0, alpha * 0.95);
+        drawRibbon(fx.points, w * 0.36);
       }
     }
 
     gl.depthMask(true);
+    gl.enable(gl.CULL_FACE);
     gl.disable(gl.BLEND);
   }
 

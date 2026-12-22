@@ -1,10 +1,21 @@
+import type { NetStoreState } from "./contracts";
 import type { BattleSnapshotView, HexDto, PlyAction } from "./generated/equanimity_wire";
-import { hexDistance } from "./hex/geometry";
+import { hexDistance, hexKey, stoneWeight } from "./hex/geometry";
 import { WebGLHexSurface } from "./hex/renderer";
 import { WebGLJuiceDispatcher } from "./juice/effects";
 import { EquanimityNetClient } from "./net/client";
 import { DomBattleHud } from "./ui/hud";
 import { getActiveUnitId } from "./ui/preview";
+
+interface QueuedPresentation {
+  readonly state: NetStoreState;
+  readonly delayMs: number;
+}
+
+interface PendingLocalActionMeta {
+  readonly actorId: number;
+  readonly action: PlyAction;
+}
 
 function boot(): void {
   const root = document.getElementById("app");
@@ -51,8 +62,18 @@ function boot(): void {
   });
 
   let selectedUnitId: number | null = null;
+  let presentedState: NetStoreState = net.getState();
   let lastSnapshot: BattleSnapshotView | null = null;
   let pendingAction: PlyAction | null = null;
+  let lastLocalSubmitted: PendingLocalActionMeta | null = null;
+
+  // Paced presentation queue so rapid bot turns play sequentially (~440ms per beat!)
+  const presentationQueue: QueuedPresentation[] = [];
+  let playbackTimer: number | null = null;
+
+  hexSurface.onFrameProject((anchors) => {
+    hud.syncWorldHpBars(anchors, getActiveUnitId(lastSnapshot));
+  });
 
   const computeWeaponRangeHexes = (snap: BattleSnapshotView): readonly HexDto[] => {
     const activeId = getActiveUnitId(snap);
@@ -73,15 +94,14 @@ function boot(): void {
   };
 
   const refreshHighlights = (): void => {
-    const snap = net.getState().snapshot;
-    if (snap === null || snap.outcome !== "inProgress") {
+    const snap = presentedState.snapshot;
+    if (snap === null || snap.outcome !== "inProgress" || presentationQueue.length > 0) {
       hexSurface.setHighlightedHexes([], "move");
       hexSurface.setHighlightedHexes([], "attack");
-      hexSurface.setHighlightedHexes([], "sextant");
+      hexSurface.setHighlightedHexes(snap !== null ? computeWeaponRangeHexes(snap) : [], "sextant");
       hud.setLocalTurn(false);
       return;
     }
-    // Always display weapon target range for the selected unit (or projected from a previewed move!)
     hexSurface.setHighlightedHexes(computeWeaponRangeHexes(snap), "sextant");
 
     const activeId = getActiveUnitId(snap);
@@ -93,32 +113,221 @@ function boot(): void {
       hexSurface.setHighlightedHexes([], "attack");
       return;
     }
-    // Authoritative legal moves and weapon targets computed directly by the Lean kernel.
     hexSurface.setHighlightedHexes(snap.legalMoves, "move");
     hexSurface.setHighlightedHexes(snap.legalTargets, "attack");
   };
 
   const refreshHud = (): void => {
-    hud.update(net.getState(), selectedUnitId, pendingAction);
+    hud.update(presentedState, selectedUnitId, pendingAction);
+  };
+
+  const spawnPopupAtHex = (
+    hex: HexDto,
+    text: string,
+    tone: "damage" | "shield" | "ko" | "heal" | "pass",
+    yOff = 2.5,
+  ): void => {
+    const p = hexSurface.projectHexToScreen(hex, yOff);
+    if (p.visible) {
+      hud.spawnWorldPopup(p.x, p.y, text, tone);
+    }
+  };
+
+  const emitCombatDelta = (prev: BattleSnapshotView, next: BattleSnapshotView): void => {
+    const prevActorId = getActiveUnitId(prev);
+    const prevActor = prevActorId !== null ? prev.units.find((u) => u.id === prevActorId) : undefined;
+    const nextActor = prevActorId !== null ? next.units.find((u) => u.id === prevActorId) : undefined;
+
+    const tileByKey = new Map(next.tiles.map((t) => [hexKey(t.pos), t.comp]));
+    let sawMove = false;
+    let sawDamageOrHeal = false;
+    let sawKo = false;
+
+    // 1) Detect movement
+    for (const nextU of next.units) {
+      const prevU = prev.units.find((u) => u.id === nextU.id);
+      if (prevU !== undefined && (prevU.pos.x !== nextU.pos.x || prevU.pos.y !== nextU.pos.y || prevU.pos.z !== nextU.pos.z)) {
+        sawMove = true;
+        juice.emit({ tag: "nescientMove", from: prevU.pos, to: nextU.pos });
+        hud.pushCombatLog(
+          `#${nextU.id} ${nextU.weapon.toUpperCase()} moved (${nextU.pos.x},${nextU.pos.y},${nextU.pos.z})`,
+          "info",
+        );
+      }
+    }
+
+    // 2) Detect KO (unit removed)
+    for (const prevU of prev.units) {
+      if (!next.units.some((u) => u.id === prevU.id)) {
+        sawKo = true;
+        sawDamageOrHeal = true;
+        if (prevActor !== undefined && prevActor.id !== prevU.id) {
+          hexSurface.triggerUnitLunge(prevActor.id, prevU.pos);
+          fireWeaponRibbon(prevActor, prevU.pos);
+        }
+        hexSurface.emitKoShatter(prevU.pos, prevU.primary);
+        juice.emit({ tag: "stoneShatter", hex: prevU.pos, element: prevU.primary });
+        spawnPopupAtHex(prevU.pos, `KO! #${prevU.id}`, "ko", 2.6);
+        hud.pushCombatLog(`#${prevU.id} ${prevU.weapon.toUpperCase()} DEFEATED!`, "ko");
+      }
+    }
+
+    // 3) Detect HP damage or heal
+    for (const nextU of next.units) {
+      const prevU = prev.units.find((u) => u.id === nextU.id);
+      if (prevU === undefined) continue;
+      const diff = prevU.hp - nextU.hp;
+      if (diff > 0) {
+        sawDamageOrHeal = true;
+        if (prevActor !== undefined && prevActor.id !== nextU.id) {
+          hexSurface.triggerUnitLunge(prevActor.id, nextU.pos);
+          fireWeaponRibbon(prevActor, nextU.pos);
+        }
+        const tileComp = tileByKey.get(hexKey(nextU.pos));
+        const tileW = tileComp !== undefined ? stoneWeight(tileComp) : 0;
+        const heavyResist = diff < nextU.maxHp * 0.045 && tileW >= 240;
+
+        if (heavyResist) {
+          hexSurface.emitTileDefenseShield(nextU.pos, tileComp);
+          hexSurface.triggerUnitHit(nextU.id, prevActor?.pos ?? null, [0.35, 0.92, 1.0]);
+          spawnPopupAtHex(nextU.pos, `-${diff} · TILE DEF`, "shield", 2.65);
+          hud.pushCombatLog(
+            `#${prevActor?.id ?? "?"} → #${nextU.id} (-${diff} · strong tile def ${tileW})`,
+            "shield",
+          );
+        } else {
+          hexSurface.triggerUnitHit(nextU.id, prevActor?.pos ?? null, [1.0, 0.35, 0.30]);
+          spawnPopupAtHex(nextU.pos, `-${diff}`, "damage", 2.6);
+          hud.pushCombatLog(
+            `#${prevActor?.id ?? "?"} ${prevActor?.weapon.toUpperCase() ?? ""} hits #${nextU.id} for -${diff}`,
+            "hit",
+          );
+        }
+        juice.emit({ tag: "swordStrike", origin: prevActor?.pos ?? nextU.pos, target: nextU.pos, damage: diff });
+      } else if (diff < 0) {
+        sawDamageOrHeal = true;
+        const heal = -diff;
+        spawnPopupAtHex(nextU.pos, `+${heal} HEAL`, "heal", 2.6);
+        hud.pushCombatLog(`#${nextU.id} healed +${heal} HP`, "heal");
+      }
+    }
+
+    // 4) Detect 0-DAMAGE BLOCKED ATTACK (strong tile defense + MDEF/PDEF absorbed 100%!)
+    const wasTargetedStep =
+      (next.phase.tag === "secondAction" && next.phase.firstKind === "targeted") ||
+      (lastLocalSubmitted !== null &&
+        lastLocalSubmitted.actorId === prevActorId &&
+        (lastLocalSubmitted.action.tag === "targetSingle" || lastLocalSubmitted.action.tag === "targetBow"));
+
+    if (wasTargetedStep && !sawDamageOrHeal && !sawKo && prevActor !== undefined) {
+      let targetHex: HexDto | null = null;
+      if (lastLocalSubmitted !== null && lastLocalSubmitted.actorId === prevActor.id) {
+        if (lastLocalSubmitted.action.tag === "targetSingle") {
+          targetHex = lastLocalSubmitted.action.target;
+        } else if (lastLocalSubmitted.action.tag === "targetBow") {
+          targetHex = lastLocalSubmitted.action.targets[0] ?? null;
+        }
+      }
+      if (targetHex === null && prev.legalTargets.length > 0) {
+        targetHex = prev.legalTargets[0] ?? null;
+      }
+      if (targetHex !== null) {
+        const defender = next.units.find(
+          (u) => u.pos.x === targetHex!.x && u.pos.y === targetHex!.y && u.pos.z === targetHex!.z,
+        );
+        const tileComp = tileByKey.get(hexKey(targetHex));
+        const tileW = tileComp !== undefined ? stoneWeight(tileComp) : 0;
+        hexSurface.triggerUnitLunge(prevActor.id, targetHex);
+        fireWeaponRibbon(prevActor, targetHex);
+        hexSurface.emitTileDefenseShield(targetHex, tileComp);
+        if (defender !== undefined) {
+          hexSurface.triggerUnitHit(defender.id, prevActor.pos, [0.30, 0.92, 1.0]);
+        }
+        juice.emit({ tag: "stoneShatter", hex: targetHex, element: defender?.primary ?? prevActor.primary });
+        spawnPopupAtHex(targetHex, `0 · TILE SHIELD`, "shield", 2.75);
+        hud.pushCombatLog(
+          `#${prevActor.id} ${prevActor.weapon.toUpperCase()} → #${defender?.id ?? "?"} BLOCKED (0 dmg · tile def ${tileW})`,
+          "shield",
+        );
+      }
+    } else if (!sawMove && !sawDamageOrHeal && !sawKo && next.passStreak > prev.passStreak) {
+      const u = nextActor ?? prevActor;
+      if (u !== undefined) {
+        spawnPopupAtHex(u.pos, "PASS", "pass", 2.35);
+        hud.pushCombatLog(`#${u.id} ${u.weapon.toUpperCase()} passed`, "info");
+      }
+    }
+
+    if (next.outcome !== "inProgress" && prev.outcome === "inProgress") {
+      hud.pushCombatLog(`BATTLE ENDED: ${next.outcome.toUpperCase()}`, "ko");
+    }
+
+    if (lastLocalSubmitted !== null && lastLocalSubmitted.actorId === prevActorId) {
+      lastLocalSubmitted = null;
+    }
+  };
+
+  const fireWeaponRibbon = (
+    actor: BattleSnapshotView["units"][number],
+    targetHex: HexDto,
+  ): void => {
+    if (actor.weapon === "bow") {
+      hexSurface.emitVfx({ tag: "bowVolley", origin: actor.pos, dir: actor.facing, targets: [targetHex] });
+    } else if (actor.weapon === "wand") {
+      hexSurface.emitVfx({ tag: "wandSurge", origin: actor.pos, line: [targetHex], element: actor.primary, isHeal: false });
+    } else if (actor.weapon === "glove") {
+      hexSurface.emitVfx({ tag: "gloveEmber", origin: actor.pos, target: targetHex, element: actor.primary });
+    } else {
+      hexSurface.emitVfx({ tag: "swordStrike", origin: actor.pos, target: targetHex, damage: 1 });
+    }
+  };
+
+  const applyPresentedState = (state: NetStoreState): void => {
+    presentedState = state;
+    if (state.snapshot !== null) {
+      const prev = lastSnapshot;
+      if (prev !== null && state.snapshot.seq !== prev.seq) {
+        emitCombatDelta(prev, state.snapshot);
+      } else if (prev === null) {
+        hud.pushCombatLog(`Match #${state.snapshot.matchId} live (SEQ ${state.snapshot.seq})`, "info");
+      }
+      hexSurface.renderSnapshot(state.snapshot);
+      if (
+        (prev === null || state.snapshot.seq !== prev.seq) &&
+        state.snapshot.actionQueue.length > 0
+      ) {
+        selectedUnitId = getActiveUnitId(state.snapshot);
+      }
+      lastSnapshot = state.snapshot;
+      refreshHighlights();
+    }
+    refreshHud();
+  };
+
+  const pumpQueue = (): void => {
+    if (playbackTimer !== null) return;
+    const nextItem = presentationQueue.shift();
+    if (nextItem === undefined) {
+      refreshHighlights();
+      refreshHud();
+      return;
+    }
+    const execute = (): void => {
+      playbackTimer = null;
+      applyPresentedState(nextItem.state);
+      pumpQueue();
+    };
+    if (nextItem.delayMs <= 0) {
+      execute();
+    } else {
+      playbackTimer = window.setTimeout(execute, nextItem.delayMs);
+    }
   };
 
   const submitPlyAction = (action: PlyAction): void => {
-    const snap = net.getState().snapshot;
+    const snap = presentedState.snapshot;
     const actorId = getActiveUnitId(snap) ?? selectedUnitId ?? 1;
-    const actor = snap?.units.find((u) => u.id === actorId);
-    if (actor !== undefined) {
-      if (action.tag === "targetBow") {
-        juice.emit({ tag: "bowVolley", origin: actor.pos, dir: action.dir, targets: action.targets });
-      } else if (action.tag === "targetSingle") {
-        if (actor.weapon === "wand") {
-          juice.emit({ tag: "wandSurge", origin: actor.pos, line: [action.target], element: actor.primary, isHeal: false });
-        } else if (actor.weapon === "glove") {
-          juice.emit({ tag: "gloveEmber", origin: actor.pos, target: action.target, element: actor.primary });
-        } else {
-          juice.emit({ tag: "swordStrike", origin: actor.pos, target: action.target, damage: 25 });
-        }
-      }
-    }
+    lastLocalSubmitted = { actorId, action };
     net.sendCommand({
       tag: "submitAction",
       matchId,
@@ -130,36 +339,31 @@ function boot(): void {
   };
 
   net.subscribe((state) => {
-    if (state.snapshot !== null) {
-      if (lastSnapshot !== null && state.snapshot.seq !== lastSnapshot.seq) {
-        for (const nextU of state.snapshot.units) {
-          const prevU = lastSnapshot.units.find((u) => u.id === nextU.id);
-          if (prevU !== undefined) {
-            if (prevU.pos.x !== nextU.pos.x || prevU.pos.y !== nextU.pos.y || prevU.pos.z !== nextU.pos.z) {
-              juice.emit({ tag: "nescientMove", from: prevU.pos, to: nextU.pos });
-            }
-            if (nextU.hp < prevU.hp) {
-              juice.emit({
-                tag: "swordStrike",
-                origin: nextU.pos,
-                target: nextU.pos,
-                damage: prevU.hp - nextU.hp,
-              });
-            }
-          }
-        }
-      }
-      hexSurface.renderSnapshot(state.snapshot);
-      if (
-        (lastSnapshot === null || state.snapshot.seq !== lastSnapshot.seq) &&
-        state.snapshot.actionQueue.length > 0
-      ) {
-        selectedUnitId = getActiveUnitId(state.snapshot);
-      }
-      lastSnapshot = state.snapshot;
-      refreshHighlights();
+    // Immediate presentation for non-snapshot status changes or initial load
+    if (state.snapshot === null || lastSnapshot === null) {
+      applyPresentedState(state);
+      return;
     }
-    refreshHud();
+    // Check if this snapshot is a new seq relative to the latest queued/presented snapshot
+    const tailSnap = presentationQueue.length > 0
+      ? presentationQueue[presentationQueue.length - 1]!.state.snapshot
+      : lastSnapshot;
+    if (tailSnap !== null && state.snapshot.seq === tailSnap.seq) {
+      // Refusal or metadata update — apply immediately if queue empty
+      if (presentationQueue.length === 0) {
+        applyPresentedState(state);
+      }
+      return;
+    }
+    // Pace bot turns and rapid sequential steps (~460ms per beat) so every move & strike is readable!
+    const tailActorId = tailSnap !== null ? getActiveUnitId(tailSnap) : null;
+    const tailActor = tailActorId !== null && tailSnap !== null
+      ? tailSnap.units.find((u) => u.id === tailActorId)
+      : undefined;
+    const isBotStep = tailActor !== undefined && tailActor.owner !== localPlayerId;
+    const delayMs = isBotStep || presentationQueue.length > 0 ? 480 : 0;
+    presentationQueue.push({ state, delayMs });
+    pumpQueue();
   });
 
   hexSurface.onInteraction((ev) => {

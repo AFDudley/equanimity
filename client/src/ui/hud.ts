@@ -1,5 +1,6 @@
 import type { BattleHudSurface, NetStoreState } from "../contracts";
-import type { PlyAction, WireRefusal } from "../generated/equanimity_wire";
+import type { BattleSnapshotView, BattleUnitView, PlyAction, WeaponKind, WireRefusal } from "../generated/equanimity_wire";
+import type { ProjectedUnitAnchor } from "../hex/renderer";
 import { UnitInspectorPanel } from "./inspector";
 import {
   ELEMENT_VISUALS,
@@ -384,10 +385,154 @@ const HUD_CSS = `
 .eq-hud-middle {
   display: flex;
   align-items: flex-end;
-  justify-content: flex-start;
+  justify-content: space-between;
+  gap: 12px;
   min-height: 0;
   pointer-events: none;
 }
+
+.eq-hud-right-rail {
+  pointer-events: auto;
+  width: 268px;
+  max-width: 100%;
+  max-height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.eq-hud-panel {
+  border: 1px solid var(--eq-border);
+  background: var(--eq-obsidian-bg);
+  display: flex;
+  flex-direction: column;
+}
+
+.eq-hud-panel-head {
+  padding: 5px 8px;
+  background: #14161B;
+  border-bottom: 1px solid var(--eq-border);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--eq-accent-cyan);
+  display: flex;
+  justify-content: space-between;
+}
+
+.eq-hud-roster-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  background: var(--eq-border);
+}
+
+.eq-hud-roster-row {
+  appearance: none;
+  border: 0;
+  background: #0C0D10;
+  color: var(--eq-text);
+  font: inherit;
+  padding: 5px 8px;
+  display: grid;
+  grid-template-columns: 12px 1fr auto;
+  align-items: center;
+  gap: 6px;
+  text-align: left;
+  cursor: pointer;
+}
+.eq-hud-roster-row:hover { background: #1A1D24; }
+.eq-hud-roster-row[data-active="true"] { background: #141B22; box-shadow: inset 2px 0 0 #00E5FF; }
+.eq-hud-roster-hpbar {
+  grid-column: 2 / -1;
+  height: 3px;
+  background: #1E2128;
+  overflow: hidden;
+}
+.eq-hud-roster-hpfill { height: 100%; }
+
+.eq-hud-log-list {
+  padding: 6px 8px;
+  max-height: 150px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 10px;
+  line-height: 1.35;
+}
+.eq-hud-log-line { color: var(--eq-text-muted); }
+.eq-hud-log-line[data-tone="hit"] { color: #FF9E1B; }
+.eq-hud-log-line[data-tone="shield"] { color: #00E5FF; font-weight: 700; }
+.eq-hud-log-line[data-tone="ko"] { color: #FF2A2A; font-weight: 700; }
+.eq-hud-log-line[data-tone="heal"] { color: #39FF88; font-weight: 700; }
+
+.eq-world-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.eq-world-hp {
+  position: absolute;
+  transform: translate(-50%, -100%);
+  background: rgba(5, 5, 7, 0.88);
+  border: 1px solid #EAE8E1;
+  padding: 2px 4px;
+  min-width: 58px;
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 9px;
+  line-height: 1.1;
+  color: #EAE8E1;
+  white-space: nowrap;
+}
+.eq-world-hp[data-team="enemy"] { border-color: #FF2A2A; }
+.eq-world-hp[data-team="active"] { border-color: #00E5FF; }
+.eq-world-hp-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 4px;
+  margin-bottom: 2px;
+}
+.eq-world-hp-track {
+  height: 3px;
+  background: #2A1214;
+}
+.eq-world-hp-fill {
+  height: 100%;
+  background: #39FF88;
+  transition: width 180ms linear;
+}
+
+@keyframes eqPopupRise {
+  0%   { opacity: 0; transform: translate(-50%, 6px) scale(0.92); }
+  14%  { opacity: 1; transform: translate(-50%, -8px) scale(1.06); }
+  75%  { opacity: 1; transform: translate(-50%, -32px) scale(1.0); }
+  100% { opacity: 0; transform: translate(-50%, -48px) scale(0.96); }
+}
+
+.eq-world-popup {
+  position: absolute;
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  padding: 2px 6px;
+  background: rgba(5, 5, 7, 0.92);
+  border: 1px solid #EAE8E1;
+  color: #EAE8E1;
+  white-space: nowrap;
+  animation: eqPopupRise 1.25s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+.eq-world-popup[data-tone="damage"] { border-color: #FF2A2A; color: #FF5555; }
+.eq-world-popup[data-tone="shield"] { border-color: #00E5FF; color: #00E5FF; }
+.eq-world-popup[data-tone="ko"]     { border-color: #FF2A2A; background: #FF2A2A; color: #050507; font-size: 13px; }
+.eq-world-popup[data-tone="heal"]   { border-color: #39FF88; color: #39FF88; }
+.eq-world-popup[data-tone="pass"]   { border-color: #474B52; color: #8E939E; font-size: 10px; }
 
 .eq-hud-inspector {
   pointer-events: auto;
@@ -849,6 +994,12 @@ function cleanupStylesIfUnused(): void {
 
 export class DomBattleHud implements BattleHudSurface {
   private readonly root: HTMLDivElement;
+  private readonly worldOverlayEl: HTMLDivElement;
+  private readonly worldHpLayerEl: HTMLDivElement;
+  private readonly worldPopupLayerEl: HTMLDivElement;
+  private readonly worldHpNodes = new Map<number, HTMLDivElement>();
+  private readonly rosterListEl: HTMLDivElement;
+  private readonly logListEl: HTMLDivElement;
 
   private readonly statusRowEl: HTMLDivElement;
   private readonly connPillEl: HTMLSpanElement;
@@ -963,6 +1114,14 @@ export class DomBattleHud implements BattleHudSurface {
 
     this.root = document.createElement("div");
     this.root.className = "eq-hud-root";
+
+    this.worldOverlayEl = document.createElement("div");
+    this.worldOverlayEl.className = "eq-world-overlay";
+    this.worldHpLayerEl = document.createElement("div");
+    this.worldPopupLayerEl = document.createElement("div");
+    this.worldOverlayEl.appendChild(this.worldHpLayerEl);
+    this.worldOverlayEl.appendChild(this.worldPopupLayerEl);
+    mount.appendChild(this.worldOverlayEl);
 
     // Top region: bar + schema alert + refusal toast + terminal outcome banner
     const topRegion = document.createElement("header");
@@ -1148,6 +1307,34 @@ export class DomBattleHud implements BattleHudSurface {
       this.inspector.setCollapsed(true);
     }
     middle.appendChild(this.inspector.element);
+
+    // Right rail: All-Units Squad Roster + Live Combat Log
+    const rightRail = document.createElement("div");
+    rightRail.className = "eq-hud-right-rail";
+
+    const rosterPanel = document.createElement("section");
+    rosterPanel.className = "eq-hud-panel";
+    const rosterHead = document.createElement("div");
+    rosterHead.className = "eq-hud-panel-head";
+    rosterHead.innerHTML = `<span>SQUAD ROSTER</span><span>HP</span>`;
+    this.rosterListEl = document.createElement("div");
+    this.rosterListEl.className = "eq-hud-roster-list";
+    rosterPanel.appendChild(rosterHead);
+    rosterPanel.appendChild(this.rosterListEl);
+
+    const logPanel = document.createElement("section");
+    logPanel.className = "eq-hud-panel";
+    const logHead = document.createElement("div");
+    logHead.className = "eq-hud-panel-head";
+    logHead.innerHTML = `<span>COMBAT LOG</span><span>LIVE</span>`;
+    this.logListEl = document.createElement("div");
+    this.logListEl.className = "eq-hud-log-list";
+    logPanel.appendChild(logHead);
+    logPanel.appendChild(this.logListEl);
+
+    rightRail.appendChild(rosterPanel);
+    rightRail.appendChild(logPanel);
+    middle.appendChild(rightRail);
     this.root.appendChild(middle);
 
     // Bottom action bar
@@ -1391,6 +1578,114 @@ export class DomBattleHud implements BattleHudSurface {
       inspectedUnit,
       inspectedUnit !== null && inspectedUnit.id === activeUnitId,
     );
+    this.renderRoster(snapshot, activeUnitId);
+  }
+
+  private renderRoster(snapshot: BattleSnapshotView | null, activeUnitId: number | null): void {
+    const frag = document.createDocumentFragment();
+    if (snapshot === null || snapshot.units.length === 0) {
+      this.rosterListEl.replaceChildren(frag);
+      return;
+    }
+    const weaponGlyph = (w: WeaponKind): string =>
+      w === "sword" ? "◆" : w === "bow" ? "⌃" : w === "glove" ? "◎" : "⦵";
+    const sorted = [...snapshot.units].sort((a, b) => {
+      const aAlly = a.owner === this.localPlayerId ? 0 : 1;
+      const bAlly = b.owner === this.localPlayerId ? 0 : 1;
+      return aAlly - bAlly || a.id - b.id;
+    });
+    for (const u of sorted) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "eq-hud-roster-row";
+      btn.dataset["active"] = u.id === activeUnitId ? "true" : "false";
+      const isAlly = u.owner === this.localPlayerId && u.kind !== "wildNescient";
+      const teamColor = u.kind === "wildNescient" ? "#FF9E1B" : isAlly ? "#F4F3EF" : "#FF2A2A";
+      const elVis = ELEMENT_VISUALS[u.primary];
+      const pct = Math.max(0, Math.min(100, Math.round((u.hp / Math.max(1, u.maxHp)) * 100)));
+      const hpColor = pct >= 60 ? "#39FF88" : pct >= 30 ? "#FF9E1B" : "#FF2A2A";
+      btn.innerHTML =
+        `<span style="display:inline-block;width:7px;height:7px;background:${teamColor};${isAlly ? "" : "transform:rotate(45deg)"}"></span>` +
+        `<span><strong style="color:${elVis.color}">${weaponGlyph(u.weapon)}</strong> #${u.id} ${u.weapon.toUpperCase()}</span>` +
+        `<span class="eq-hud-mono">${u.hp}/${u.maxHp}</span>` +
+        `<div class="eq-hud-roster-hpbar"><div class="eq-hud-roster-hpfill" style="width:${pct}%;background:${hpColor}"></div></div>`;
+      btn.addEventListener("click", () => {
+        for (const l of this.selectUnitListeners) l(u.id);
+      });
+      frag.appendChild(btn);
+    }
+    this.rosterListEl.replaceChildren(frag);
+  }
+
+  pushCombatLog(message: string, tone: "info" | "hit" | "shield" | "ko" | "heal" = "info"): void {
+    const line = document.createElement("div");
+    line.className = "eq-hud-log-line";
+    line.dataset["tone"] = tone;
+    line.textContent = `> ${message}`;
+    this.logListEl.appendChild(line);
+    while (this.logListEl.childElementCount > 18) {
+      this.logListEl.firstElementChild?.remove();
+    }
+    this.logListEl.scrollTop = this.logListEl.scrollHeight;
+  }
+
+  syncWorldHpBars(anchors: readonly ProjectedUnitAnchor[], activeUnitId: number | null): void {
+    const seen = new Set<number>();
+    const glyph = (w: WeaponKind): string =>
+      w === "sword" ? "◆" : w === "bow" ? "⌃" : w === "glove" ? "◎" : "⦵";
+    for (const a of anchors) {
+      const u: BattleUnitView = a.unit;
+      seen.add(u.id);
+      let el = this.worldHpNodes.get(u.id);
+      if (el === undefined) {
+        el = document.createElement("div");
+        el.className = "eq-world-hp";
+        el.innerHTML = `<div class="eq-world-hp-head"><span class="lbl"></span><span class="hp"></span></div><div class="eq-world-hp-track"><div class="eq-world-hp-fill"></div></div>`;
+        this.worldHpLayerEl.appendChild(el);
+        this.worldHpNodes.set(u.id, el);
+      }
+      if (!a.visible) {
+        el.style.display = "none";
+        continue;
+      }
+      el.style.display = "block";
+      el.style.left = `${a.screenX.toFixed(1)}px`;
+      el.style.top = `${(a.screenY - 6).toFixed(1)}px`;
+      const isAlly = u.owner === this.localPlayerId && u.kind !== "wildNescient";
+      el.dataset["team"] = u.id === activeUnitId ? "active" : isAlly ? "ally" : "enemy";
+      const pct = Math.max(0, Math.min(100, (u.hp / Math.max(1, u.maxHp)) * 100));
+      const lbl = el.querySelector(".lbl");
+      const hp = el.querySelector(".hp");
+      const fill = el.querySelector(".eq-world-hp-fill") as HTMLDivElement | null;
+      if (lbl !== null) lbl.textContent = `${glyph(u.weapon)}#${u.id}`;
+      if (hp !== null) hp.textContent = `${u.hp}`;
+      if (fill !== null) {
+        fill.style.width = `${pct.toFixed(1)}%`;
+        fill.style.background = pct >= 60 ? "#39FF88" : pct >= 30 ? "#FF9E1B" : "#FF2A2A";
+      }
+    }
+    for (const [id, node] of this.worldHpNodes) {
+      if (!seen.has(id)) {
+        node.remove();
+        this.worldHpNodes.delete(id);
+      }
+    }
+  }
+
+  spawnWorldPopup(
+    screenX: number,
+    screenY: number,
+    text: string,
+    tone: "damage" | "shield" | "ko" | "heal" | "pass" = "damage",
+  ): void {
+    const el = document.createElement("div");
+    el.className = "eq-world-popup";
+    el.dataset["tone"] = tone;
+    el.textContent = text;
+    el.style.left = `${screenX.toFixed(1)}px`;
+    el.style.top = `${screenY.toFixed(1)}px`;
+    this.worldPopupLayerEl.appendChild(el);
+    window.setTimeout(() => el.remove(), 1280);
   }
 
   setLocalPlayerId(playerId: number): void {
@@ -1496,6 +1791,7 @@ export class DomBattleHud implements BattleHudSurface {
 
     this.actionListeners.clear();
     this.inspector.destroy();
+    this.worldOverlayEl.remove();
     this.root.remove();
     cleanupStylesIfUnused();
   }
